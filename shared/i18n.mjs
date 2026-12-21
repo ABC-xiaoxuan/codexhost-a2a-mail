@@ -26,13 +26,13 @@ export function detectLocale() {
 
 export const MODE_LABELS = {
   zh: {
-    manual: "先审后发（默认）",
-    auto_readonly: "自动只读回复",
+    manual: "先审后发",
+    auto_readonly: "自动只读",
     blocked: "拉黑拒收",
   },
   en: {
-    manual: "Manual review (default)",
-    auto_readonly: "Auto read-only reply",
+    manual: "Manual",
+    auto_readonly: "Auto Read-Only",
     blocked: "Blocked",
   },
 };
@@ -56,41 +56,41 @@ export const KIND_LABELS = {
 
 export const ACTIVITY_META = {
   zh: {
-    auto_replied: { label: "🤖 自动回复", tone: "ok" },
-    policy_held: { label: "🛡️ 放行拦截", tone: "danger" },
-    handoff: { label: "🤖 转交助理", tone: "accent" },
-    sent: { label: "📤 已发邮件", tone: "warn" },
-    drafted: { label: "📝 隔离拟稿", tone: "accent" },
-    received: { label: "📥 收到来信", tone: "neutral" },
-    blocked: { label: "🚫 已拦截", tone: "muted" },
-    error: { label: "⚠️ 异常", tone: "danger" },
+    auto_replied: { label: "自动回复", tone: "ok" },
+    policy_held: { label: "放行拦截", tone: "danger" },
+    handoff: { label: "转交助理", tone: "accent" },
+    sent: { label: "已发邮件", tone: "warn" },
+    drafted: { label: "隔离拟稿", tone: "accent" },
+    received: { label: "收到来信", tone: "neutral" },
+    blocked: { label: "已拦截", tone: "muted" },
+    error: { label: "异常", tone: "danger" },
   },
   en: {
-    auto_replied: { label: "🤖 Auto-replied", tone: "ok" },
-    policy_held: { label: "🛡️ Policy held", tone: "danger" },
-    handoff: { label: "🤖 Handed off", tone: "accent" },
-    sent: { label: "📤 Sent", tone: "warn" },
-    drafted: { label: "📝 Drafted", tone: "accent" },
-    received: { label: "📥 Received", tone: "neutral" },
-    blocked: { label: "🚫 Blocked", tone: "muted" },
-    error: { label: "⚠️ Error", tone: "danger" },
+    auto_replied: { label: "Auto-replied", tone: "ok" },
+    policy_held: { label: "Policy held", tone: "danger" },
+    handoff: { label: "Handed off", tone: "accent" },
+    sent: { label: "Sent", tone: "warn" },
+    drafted: { label: "Drafted", tone: "accent" },
+    received: { label: "Received", tone: "neutral" },
+    blocked: { label: "Blocked", tone: "muted" },
+    error: { label: "Error", tone: "danger" },
   },
 };
 
 export const ACTOR_LABELS = {
   zh: {
-    auto_assistant: "🤖 隔离自动执行",
-    assistant_ctl: "💬 助理代发",
-    user: "👤 主人操作",
-    peer: "📨 对端来信",
-    system: "⚙️ 协议系统",
+    auto_assistant: "隔离自动执行",
+    assistant_ctl: "助理代发",
+    user: "主人操作",
+    peer: "对端来信",
+    system: "协议系统",
   },
   en: {
-    auto_assistant: "🤖 Isolated Auto",
-    assistant_ctl: "💬 Assistant",
-    user: "👤 Owner",
-    peer: "📨 External Peer",
-    system: "⚙️ System",
+    auto_assistant: "Isolated Auto",
+    assistant_ctl: "Assistant",
+    user: "Owner",
+    peer: "External Peer",
+    system: "System",
   },
 };
 

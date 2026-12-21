@@ -1,5 +1,6 @@
 import { copyToClipboard, fillActiveComposer } from "./composer.mjs";
 import { KIND_LABELS, detectLocale, formatRelativeTime } from "../shared/i18n.mjs";
+import { avatarToneForPeer, createIcon, peerInitials } from "../shared/icons.mjs";
 
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
@@ -32,11 +33,17 @@ export function renderSidebarTab(container, context, shared) {
   const isZh = locale === "zh";
   const kinds = KIND_LABELS[locale];
 
+  let viewMode = "list"; // list | detail | compose
   let selectedThreadId = "";
   let syncing = false;
   let sending = false;
+  let drafting = false;
   let handingOff = false;
   let quickReplyText = "";
+  let composeTo = "";
+  let composeText = "";
+  let composeKind = "request";
+  let peers = [];
   let feedbackText = "";
   let feedbackTone = "info";
   let feedbackTimer = null;
@@ -58,6 +65,16 @@ export function renderSidebarTab(container, context, shared) {
     render(true);
   }
 
+  async function loadPeers() {
+    try {
+      const res = await shared.invoke("listPeers", {});
+      peers = Array.isArray(res?.peers) ? res.peers : [];
+      render(true);
+    } catch {
+      peers = [];
+    }
+  }
+
   async function handleSync() {
     if (syncing) return;
     syncing = true;
@@ -65,6 +82,7 @@ export function renderSidebarTab(container, context, shared) {
     try {
       const res = await shared.invoke("syncNow", {});
       await shared.refreshState();
+      void loadPeers();
       flash(
         res?.ok
           ? res.pulled > 0
@@ -81,6 +99,25 @@ export function renderSidebarTab(container, context, shared) {
       flash(err instanceof Error ? err.message : String(err), "error");
     } finally {
       syncing = false;
+      render(true);
+    }
+  }
+
+  async function handleQuickDraft(msgId) {
+    if (drafting || !msgId) return;
+    drafting = true;
+    render(true);
+    try {
+      const res = await shared.invoke("draftReply", { msgId });
+      if (res?.draft?.for_user) {
+        quickReplyText = res.draft.for_user;
+        flash(isZh ? "已生成参考草稿，请审阅后发送" : "Draft loaded below", "ok");
+      }
+      await shared.refreshState();
+    } catch (err) {
+      flash(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      drafting = false;
       render(true);
     }
   }
@@ -104,10 +141,10 @@ export function renderSidebarTab(container, context, shared) {
         flash(
           tid
             ? isZh
-              ? `🚀 已新建会话 (${tid.slice(0, 8)}…)`
+              ? `已新建会话 (${tid.slice(0, 8)}…)`
               : `Started thread (${tid.slice(0, 8)}…)`
             : isZh
-              ? "🚀 已新建独立会话"
+              ? "已新建独立会话"
               : "Delegated thread started",
           "ok",
         );
@@ -115,9 +152,9 @@ export function renderSidebarTab(container, context, shared) {
         const res = await shared.invoke("prepareHandoff", { msgId, instruction: "" });
         const filled = fillActiveComposer(res.prompt);
         if (filled) {
-          flash(isZh ? "📥 已填入当前对话输入框" : "Inserted into composer", "ok");
+          flash(isZh ? "已填入当前对话输入框" : "Inserted into composer", "ok");
         } else if (await copyToClipboard(res.prompt)) {
-          flash(isZh ? "📋 已复制到剪贴板" : "Copied to clipboard", "ok");
+          flash(isZh ? "已复制到剪贴板" : "Copied to clipboard", "ok");
         } else {
           flash(isZh ? "请打开一个会话后再点填入" : "Open a thread to fill composer", "warn");
         }
@@ -132,7 +169,7 @@ export function renderSidebarTab(container, context, shared) {
   }
 
   async function handleQuickReply(e, thread, lastInMsg) {
-    e.preventDefault();
+    e?.preventDefault?.();
     if (sending || !quickReplyText.trim()) return;
     sending = true;
     render(true);
@@ -150,7 +187,41 @@ export function renderSidebarTab(container, context, shared) {
       quickReplyText = "";
       await shared.refreshState();
       flash(
-        res.pushed ? (isZh ? "✉️ 回复已实时送达" : "Reply delivered") : isZh ? "✉️ 回复已入离线信箱" : "Reply queued",
+        res.pushed ? (isZh ? "回复已实时送达" : "Reply delivered") : isZh ? "回复已入离线信箱" : "Reply queued",
+        "ok",
+      );
+    } catch (err) {
+      flash(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      sending = false;
+      render(true);
+    }
+  }
+
+  async function handleQuickCompose(e) {
+    e?.preventDefault?.();
+    if (sending) return;
+    if (!composeTo.trim() || !composeText.trim()) {
+      flash(isZh ? "请填写收件人节点和正文" : "Enter recipient and message", "warn");
+      return;
+    }
+    sending = true;
+    render(true);
+    try {
+      const res = await shared.invoke("sendMessage", {
+        to: composeTo.trim(),
+        kind: composeKind,
+        forUser: composeText.trim(),
+        forLlm: "",
+        expectReply: composeKind !== "notify",
+        source: "user",
+      });
+      composeText = "";
+      selectedThreadId = res.thread_id || "";
+      viewMode = "detail";
+      await shared.refreshState();
+      flash(
+        res.pushed ? (isZh ? "已实时送达" : "Delivered live") : isZh ? "已存中继离线信箱" : "Queued on relay",
         "ok",
       );
     } catch (err) {
@@ -170,17 +241,22 @@ export function renderSidebarTab(container, context, shared) {
     if (destroyed) return;
     const state = shared.getState();
     const digest = JSON.stringify({
+      viewMode,
       configured: state?.configured,
       node: state?.self_node,
       ws: state?.ws?.status,
       unread: state?.unread_count,
       threads: (state?.threads || []).map((t) => `${t.thread_id}:${t.message_count}:${t.unread_count}`),
+      peersCount: peers.length,
       selectedThreadId,
       syncing,
       sending,
+      drafting,
       handingOff,
       showLlm,
       feedbackText,
+      composeKind,
+      composeTo,
     });
     if (!force && (digest === lastDigest || isTyping())) return;
     lastDigest = digest;
@@ -191,36 +267,49 @@ export function renderSidebarTab(container, context, shared) {
 
     const topBar = el("div", { class: "cx-a2a-sb-head" }, [
       el("div", { class: "cx-a2a-row-gap" }, [
-        el("strong", { text: isZh ? "✉️ 外联信箱" : "✉️ A2A Mail" }),
+        createIcon("mail", 14),
+        el("strong", { text: isZh ? "外联信箱" : "A2A Mail" }),
         unread > 0 ? el("span", { class: "cx-a2a-pill cx-a2a-pill-warn", text: String(unread) }) : null,
       ]),
       el("div", { class: "cx-a2a-row-gap" }, [
+        state?.configured
+          ? el("button", {
+              type: "button",
+              class: `cx-a2a-btn cx-a2a-btn-xs ${viewMode === "compose" ? "cx-a2a-btn-primary" : "cx-a2a-btn-ghost"}`,
+              title: isZh ? "快速发信" : "New mail",
+              onClick: () => {
+                viewMode = viewMode === "compose" ? "list" : "compose";
+                if (viewMode === "compose") void loadPeers();
+                render(true);
+              },
+            }, [createIcon("compose", 12)])
+          : null,
         el("button", {
           type: "button",
           class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
           disabled: syncing || !state?.configured,
-          text: syncing ? "…" : "🔄",
           title: isZh ? "同步信箱" : "Sync",
           onClick: handleSync,
-        }),
+        }, [createIcon("refresh", 12)]),
         el("button", {
           type: "button",
           class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
-          text: isZh ? "完整面板" : "Full",
+          text: isZh ? "完整" : "Full",
           onClick: () => shared.openMainPanel(),
         }),
       ]),
     ]);
 
     const statusLine = el("div", { class: "cx-a2a-sb-status" }, [
-      el("span", {
-        class: "cx-a2a-muted-sm cx-a2a-mono",
-        text: state?.configured
-          ? `${state.ws?.status === "connected" ? "🟢" : "⚪"} ${state.self_node}`
-          : isZh
-            ? "未配置独立中继"
-            : "Relay not configured",
-      }),
+      el("div", { class: "cx-a2a-row-gap" }, [
+        el("span", {
+          class: `cx-a2a-dot ${state?.ws?.status === "connected" ? "cx-a2a-dot-ok" : state?.configured ? "cx-a2a-dot-warn" : "cx-a2a-dot-muted"}`,
+        }),
+        el("span", {
+          class: "cx-a2a-muted-sm cx-a2a-mono",
+          text: state?.configured ? state.self_node : isZh ? "未配置独立中继" : "Relay not set",
+        }),
+      ]),
     ]);
 
     const feedbackNode = feedbackText
@@ -233,24 +322,112 @@ export function renderSidebarTab(container, context, shared) {
         statusLine,
         feedbackNode,
         el("div", { class: "cx-a2a-sb-empty" }, [
+          createIcon("settings", 22),
           el("p", {
             class: "cx-a2a-muted-sm",
             text: isZh
-              ? "请打开完整面板或在插件设置里配置 CH 专属中继地址、节点 ID 与密钥。"
-              : "Configure your dedicated relay URL, node ID, and secret in the full panel or extension settings.",
+              ? "请打开完整面板配置 CH 专属中继地址、节点 ID 与密钥。"
+              : "Open the full panel to configure your dedicated relay server.",
           }),
           el("button", {
             type: "button",
             class: "cx-a2a-btn cx-a2a-btn-primary cx-a2a-btn-sm",
-            text: isZh ? "⚙️ 去配置中继" : "⚙️ Configure Relay",
             onClick: () => shared.openMainPanel(),
-          }),
+          }, [createIcon("settings", 13), el("span", { text: isZh ? "去配置中继" : "Configure Relay" })]),
         ]),
       );
       return;
     }
 
-    if (selected) {
+    if (viewMode === "compose") {
+      root.replaceChildren(
+        topBar,
+        statusLine,
+        feedbackNode,
+        el("form", { class: "cx-a2a-sb-compose", onSubmit: handleQuickCompose }, [
+          el("div", { class: "cx-a2a-sb-back" }, [
+            el("button", {
+              type: "button",
+              class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
+              onClick: () => {
+                viewMode = "list";
+                render(true);
+              },
+            }, [createIcon("arrowLeft", 12), el("span", { text: isZh ? "返回" : "Back" })]),
+            el("strong", { text: isZh ? "快速发外联邮件" : "Quick Compose" }),
+          ]),
+          el("input", {
+            type: "text",
+            value: composeTo,
+            placeholder: isZh ? "收件人 node_id…" : "Recipient node_id…",
+            onInput: (ev) => {
+              composeTo = ev.target.value;
+            },
+          }),
+          peers.length > 0
+            ? el(
+                "div",
+                { class: "cx-a2a-peer-bar" },
+                peers.map((p) =>
+                  el("button", {
+                    type: "button",
+                    class: `cx-a2a-btn cx-a2a-btn-xs ${composeTo === p.node_id ? "cx-a2a-btn-primary" : "cx-a2a-btn-ghost"}`,
+                    onClick: () => {
+                      composeTo = p.node_id;
+                      render(true);
+                    },
+                  }, [
+                    el("span", { class: `cx-a2a-dot ${p.online ? "cx-a2a-dot-ok" : "cx-a2a-dot-muted"}` }),
+                    el("span", { text: p.node_id }),
+                  ]),
+                ),
+              )
+            : null,
+          el("div", { class: "cx-a2a-seg" }, [
+            el("button", {
+              type: "button",
+              class: `cx-a2a-seg-btn ${composeKind === "request" ? "is-active" : ""}`,
+              text: isZh ? "请求" : "Request",
+              onClick: () => {
+                composeKind = "request";
+                render(true);
+              },
+            }),
+            el("button", {
+              type: "button",
+              class: `cx-a2a-seg-btn ${composeKind === "notify" ? "is-active" : ""}`,
+              text: isZh ? "通知" : "Notify",
+              onClick: () => {
+                composeKind = "notify";
+                render(true);
+              },
+            }),
+          ]),
+          el("textarea", {
+            rows: "4",
+            value: composeText,
+            placeholder: isZh ? "输入正文（Cmd/Ctrl + Enter 发送）…" : "Write message (Cmd/Ctrl + Enter)…",
+            onInput: (ev) => {
+              composeText = ev.target.value;
+            },
+            onKeydown: (ev) => {
+              if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") {
+                ev.preventDefault();
+                void handleQuickCompose(ev);
+              }
+            },
+          }),
+          el("button", {
+            type: "submit",
+            class: "cx-a2a-btn cx-a2a-btn-primary cx-a2a-btn-sm",
+            disabled: sending,
+          }, [createIcon("send", 13), el("span", { text: sending ? (isZh ? "发送中…" : "Sending…") : isZh ? "发送" : "Send" })]),
+        ]),
+      );
+      return;
+    }
+
+    if (viewMode === "detail" && selected) {
       if (selected.unread_count > 0) {
         void shared.invoke("markThreadRead", { threadId: selected.thread_id }).then(() => shared.refreshState());
       }
@@ -266,13 +443,13 @@ export function renderSidebarTab(container, context, shared) {
             el("button", {
               type: "button",
               class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
-              text: isZh ? "← 返回列表" : "← Back",
               onClick: () => {
+                viewMode = "list";
                 selectedThreadId = "";
                 showLlm = false;
                 render(true);
               },
-            }),
+            }, [createIcon("arrowLeft", 12), el("span", { text: isZh ? "返回" : "Back" })]),
             el("strong", { class: "cx-a2a-ellipsis", text: selected.peer_key }),
           ]),
           el(
@@ -290,12 +467,14 @@ export function renderSidebarTab(container, context, shared) {
                   ? el("button", {
                       type: "button",
                       class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
-                      text: showLlm ? (isZh ? "▾ 收起 for_llm" : "▾ Hide for_llm") : isZh ? "▸ 看 for_llm" : "▸ Inspect for_llm",
                       onClick: () => {
                         showLlm = !showLlm;
                         render(true);
                       },
-                    })
+                    }, [
+                      createIcon(showLlm ? "chevronDown" : "chevronRight", 11),
+                      el("span", { text: showLlm ? (isZh ? "收起 for_llm" : "Hide for_llm") : isZh ? "看 for_llm" : "for_llm" }),
+                    ])
                   : null,
                 showLlm && m.id === lastIn?.id && m.for_llm
                   ? el("pre", { class: "cx-a2a-llm-pre", text: m.for_llm })
@@ -309,16 +488,20 @@ export function renderSidebarTab(container, context, shared) {
                   type: "button",
                   class: "cx-a2a-btn cx-a2a-btn-accent cx-a2a-btn-xs",
                   disabled: handingOff,
-                  text: isZh ? "📥 填入当前输入框" : "📥 Fill Composer",
                   onClick: () => handleQuickHandoff(lastIn.id, "fill"),
-                }),
+                }, [createIcon("compose", 12), el("span", { text: isZh ? "填入输入框" : "Fill" })]),
                 el("button", {
                   type: "button",
                   class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
                   disabled: handingOff,
-                  text: isZh ? "🚀 新建会话" : "🚀 Delegate",
                   onClick: () => handleQuickHandoff(lastIn.id, "delegate"),
-                }),
+                }, [createIcon("external", 12), el("span", { text: isZh ? "新建会话" : "Delegate" })]),
+                el("button", {
+                  type: "button",
+                  class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
+                  disabled: drafting,
+                  onClick: () => handleQuickDraft(lastIn.id),
+                }, [createIcon("sparkle", 12), el("span", { text: drafting ? "…" : isZh ? "拟稿" : "Draft" })]),
               ])
             : null,
           el(
@@ -331,17 +514,22 @@ export function renderSidebarTab(container, context, shared) {
               el("textarea", {
                 rows: "2",
                 value: quickReplyText,
-                placeholder: isZh ? "快速回复对方…" : "Quick reply…",
+                placeholder: isZh ? "快速回复（Cmd/Ctrl + Enter）…" : "Quick reply (Cmd/Ctrl + Enter)…",
                 onInput: (ev) => {
                   quickReplyText = ev.target.value;
+                },
+                onKeydown: (ev) => {
+                  if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") {
+                    ev.preventDefault();
+                    void handleQuickReply(ev, selected, lastIn);
+                  }
                 },
               }),
               el("button", {
                 type: "submit",
                 class: "cx-a2a-btn cx-a2a-btn-primary cx-a2a-btn-xs",
                 disabled: sending,
-                text: sending ? (isZh ? "发送中…" : "Sending…") : isZh ? "📤 发送" : "📤 Send",
-              }),
+              }, [createIcon("send", 12), el("span", { text: sending ? (isZh ? "发送中…" : "Sending…") : isZh ? "发送" : "Send" })]),
             ],
           ),
         ]),
@@ -352,9 +540,10 @@ export function renderSidebarTab(container, context, shared) {
     const listEl =
       threads.length === 0
         ? el("div", { class: "cx-a2a-sb-empty" }, [
+            createIcon("inbox", 22),
             el("p", {
               class: "cx-a2a-muted-sm",
-              text: isZh ? "暂无外联线程，可在完整面板发第一封信。" : "No threads yet.",
+              text: isZh ? "暂无外联线程，点右上角图标可快速发信。" : "No threads yet. Click compose above.",
             }),
           ])
         : el(
@@ -368,21 +557,27 @@ export function renderSidebarTab(container, context, shared) {
                   class: "cx-a2a-thread-item",
                   onClick: () => {
                     selectedThreadId = t.thread_id;
+                    viewMode = "detail";
                     showLlm = false;
                     render(true);
                   },
                 },
                 [
-                  el("div", { class: "cx-a2a-thread-top" }, [
-                    el("strong", { class: "cx-a2a-ellipsis", text: t.peer_key }),
-                    t.unread_count > 0
-                      ? el("span", { class: "cx-a2a-pill cx-a2a-pill-warn", text: String(t.unread_count) })
-                      : null,
+                  el("div", { class: `cx-a2a-avatar cx-a2a-avatar-${avatarToneForPeer(t.peer_key)}` }, [
+                    el("span", { text: peerInitials(t.peer_key) }),
                   ]),
-                  el("div", { class: "cx-a2a-thread-preview", text: t.last_preview || "—" }),
-                  el("div", { class: "cx-a2a-thread-meta" }, [
-                    el("span", { text: `${kinds[t.last_kind] || t.last_kind} · ${t.message_count}` }),
-                    el("span", { text: formatRelativeTime(t.last_at, locale) }),
+                  el("div", { class: "cx-a2a-thread-content" }, [
+                    el("div", { class: "cx-a2a-thread-top" }, [
+                      el("strong", { class: "cx-a2a-ellipsis", text: t.peer_key }),
+                      t.unread_count > 0
+                        ? el("span", { class: "cx-a2a-pill cx-a2a-pill-warn", text: String(t.unread_count) })
+                        : null,
+                    ]),
+                    el("div", { class: "cx-a2a-thread-preview", text: t.last_preview || "—" }),
+                    el("div", { class: "cx-a2a-thread-meta" }, [
+                      el("span", { text: `${kinds[t.last_kind] || t.last_kind} · ${t.message_count}` }),
+                      el("span", { text: formatRelativeTime(t.last_at, locale) }),
+                    ]),
                   ]),
                 ],
               ),

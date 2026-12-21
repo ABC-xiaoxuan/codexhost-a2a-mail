@@ -389,10 +389,14 @@ test("Backend activate(ctx) loads native ctx.readSettings() headlessly and regis
       "markThreadRead",
       "deleteThread",
       "updateContact",
+      "probeEngines",
       "importSwarmunityConfig",
     ]) {
       assert.equal(typeof handlers.get(name), "function", `missing handler ${name}`);
     }
+    const probed = await handlers.get("probeEngines")();
+    assert.equal(probed.ok, true);
+    assert.ok(Array.isArray(probed.engines) && probed.engines.length >= 5);
     const state = await handlers.get("getState")();
     assert.equal(state.ok, true);
     assert.equal(state.configured, true);
@@ -488,4 +492,39 @@ test("Web activate(api) awaits async api.assets.url() before registering right s
   assert.equal(registeredTabs.length, 1);
   assert.equal(registeredTabs[0].icon, "/host-extensions/a2a-mail/assets/icon.png");
   dispose();
+});
+
+test("Single-file bundled backend/index.mjs executes cleanly end-to-end", async () => {
+  const { writeFile } = await import("node:fs/promises");
+  const { pathToFileURL } = await import("node:url");
+  const { buildSingleFileBackend } = await import("../scripts/package-zip.mjs");
+  const tempDir = await mkdtemp(join(tmpdir(), "ch-a2a-bundle-test-"));
+  try {
+    const bundleBuf = buildSingleFileBackend();
+    const bundlePath = join(tempDir, "backend-index.mjs");
+    await writeFile(bundlePath, bundleBuf);
+    const mod = await import(pathToFileURL(bundlePath).href);
+    assert.equal(typeof mod.activate, "function");
+
+    const handlers = new Map();
+    const dispose = await mod.activate({
+      dataDir: tempDir,
+      readSettings: async () => ({
+        relayUrl: "https://ch-relay.example.com",
+        nodeId: "bundled-node",
+        tunnelSecret: "sec",
+        enableRealtimeWs: false,
+        syncIntervalSec: "0",
+      }),
+      handle: (name, fn) => handlers.set(name, fn),
+    });
+    const state = await handlers.get("getState")();
+    assert.equal(state.ok, true);
+    assert.equal(state.self_node, "bundled-node");
+    const probed = await handlers.get("probeEngines")();
+    assert.equal(probed.ok, true);
+    dispose();
+  } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
 });

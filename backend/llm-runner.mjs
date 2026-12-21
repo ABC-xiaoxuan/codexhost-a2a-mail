@@ -453,3 +453,28 @@ export async function runIsolatedReplyLlm(
   }
   throw new Error(`所有隔离回复引擎均失败：${errors.join(" | ")}`);
 }
+
+export async function probeIsolatedEngines({
+  localEndpointUrl = "",
+  localEndpointModel = "",
+} = {}) {
+  const results = [];
+  for (const name of ALL_CLI_PROVIDERS) {
+    const bin = await findCliBinary(name);
+    results.push({
+      id: name,
+      kind: "cli",
+      available: Boolean(bin),
+      detail: bin || "",
+    });
+  }
+  const cleanUrl = String(localEndpointUrl || "").trim();
+  const cleanModel = String(localEndpointModel || "").trim();
+  results.push({
+    id: "local-http",
+    kind: "http",
+    available: Boolean(cleanUrl),
+    detail: cleanUrl ? `${cleanUrl}${cleanModel ? ` (${cleanModel})` : ""}` : "",
+  });
+  return results;
+}

@@ -14,7 +14,7 @@ import {
   utcNowIso,
 } from "./sap.mjs";
 import { RelayHttpClient, RelayWsClient } from "./relay-client.mjs";
-import { buildSearchPath, findCliBinary, runIsolatedReplyLlm } from "./llm-runner.mjs";
+import { buildSearchPath, findCliBinary, probeIsolatedEngines, runIsolatedReplyLlm } from "./llm-runner.mjs";
 
 export const VALID_CONTACT_MODES = new Set(["manual", "auto_readonly", "blocked"]);
 export const LOCAL_HARD_MAX_HOPS = 6;
@@ -1123,6 +1123,19 @@ export function createA2AEngine({
     return httpClient.testConnection(conn);
   }
 
+  async function probeEngines() {
+    await ensureReady();
+    const engines = await probeIsolatedEngines({
+      localEndpointUrl: settings.localEndpointUrl,
+      localEndpointModel: settings.localEndpointModel,
+    });
+    return {
+      ok: true,
+      preferred: settings.autoReplyProvider,
+      engines,
+    };
+  }
+
   async function importSwarmunityConfig() {
     const filePath = join(homedir(), "Swarmunity", "relay.json");
     try {
@@ -1236,6 +1249,7 @@ export function createA2AEngine({
     markThreadRead,
     deleteThread,
     updateContact,
+    probeEngines,
     importSwarmunityConfig,
     dispose,
   };

@@ -33,6 +33,53 @@ function detectWebColorScheme() {
   return "light";
 }
 
+function renderUnreadTabIconDataUrl(unreadCount) {
+  if (typeof document === "undefined" || typeof document.createElement !== "function") {
+    return null;
+  }
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = 32;
+    canvas.height = 32;
+    const ctx = canvas.getContext?.("2d");
+    if (!ctx) return null;
+
+    // Rounded ocean-indigo badge background
+    ctx.fillStyle = "#1d4ed8";
+    ctx.beginPath();
+    ctx.roundRect?.(2, 2, 28, 28, 7);
+    if (!ctx.roundRect) ctx.rect(2, 2, 28, 28);
+    ctx.fill();
+
+    // Crisp envelope glyph
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillRect(6, 10, 20, 14);
+    ctx.strokeStyle = "#1d4ed8";
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(7, 11);
+    ctx.lineTo(16, 18);
+    ctx.lineTo(25, 11);
+    ctx.stroke();
+
+    // High-contrast unread alert dot
+    ctx.fillStyle = "#ef4444";
+    ctx.beginPath();
+    ctx.arc(24, 8, 6.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 9px -apple-system, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText(unreadCount > 9 ? "9+" : String(unreadCount), 24, 8.5);
+
+    const url = canvas.toDataURL("image/png");
+    return url && url.startsWith("data:image/png;base64,") ? url : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function activate(api) {
   let disposed = false;
   let settings = {};
@@ -40,12 +87,31 @@ export async function activate(api) {
   let activeCwd = String(api.session?.getActive?.()?.cwd || "");
   let pollTimer = null;
   let visibleViewCount = 0;
+  let lastTabBadgeCount = 0;
 
   const stateListeners = new Set();
   const settingsListeners = new Set();
   const cleanups = [];
 
+  function syncTabIcon(unreadCount) {
+    if (typeof api.tabIcon?.set !== "function") return;
+    const count = Math.max(0, Number(unreadCount || 0));
+    if (count === lastTabBadgeCount) return;
+    lastTabBadgeCount = count;
+    try {
+      if (count > 0) {
+        const dataUrl = renderUnreadTabIconDataUrl(count);
+        if (dataUrl) api.tabIcon.set(dataUrl);
+      } else {
+        api.tabIcon.set(null);
+      }
+    } catch {
+      // ignore tab icon errors on unsupported hosts
+    }
+  }
+
   function emitState() {
+    syncTabIcon(state?.unread_count || 0);
     for (const fn of stateListeners) {
       try {
         fn(state);
@@ -215,7 +281,6 @@ export async function activate(api) {
   if (typeof api.rightSidebar?.registerTab === "function") {
     let iconUrl;
     try {
-      // api.assets.url is async per official HostExtension API spec; resolve safely for sync & async hosts.
       const candidate = await Promise.resolve(api.assets?.url?.("assets/icon.png"));
       if (typeof candidate === "string" && isSafeIconUrl(candidate)) {
         iconUrl = candidate;
@@ -243,6 +308,7 @@ export async function activate(api) {
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    syncTabIcon(0);
     if (pollTimer) {
       clearInterval(pollTimer);
       pollTimer = null;

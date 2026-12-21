@@ -56,6 +56,7 @@ export async function activate(ctx) {
       ...(params?.note !== undefined ? { note: params.note } : {}),
     }),
   );
+  ctx.handle("probeEngines", async () => engine.probeEngines());
   ctx.handle("importSwarmunityConfig", async () => engine.importSwarmunityConfig());
 
   return () => engine.dispose();
