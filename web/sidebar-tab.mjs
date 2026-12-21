@@ -1,5 +1,5 @@
 import { copyToClipboard, fillActiveComposer } from "./composer.mjs";
-import { KIND_LABELS, detectLocale, formatRelativeTime } from "./i18n.mjs";
+import { KIND_LABELS, detectLocale, formatRelativeTime } from "../shared/i18n.mjs";
 
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
@@ -97,12 +97,15 @@ export function renderSidebarTab(container, context, shared) {
           cwd: shared.getActiveCwd() || "",
         });
         await shared.refreshState();
-        const tid = res?.delegated?.threadId || res?.delegated?.thread?.id || "";
+        const tid = String(res?.delegated?.threadId || res?.delegated?.thread?.id || "").trim();
+        if (tid && typeof shared.openThread === "function") {
+          shared.openThread(tid);
+        }
         flash(
           tid
             ? isZh
-              ? `🚀 已新建会话 (${String(tid).slice(0, 8)}…)`
-              : `Started thread (${String(tid).slice(0, 8)}…)`
+              ? `🚀 已新建会话 (${tid.slice(0, 8)}…)`
+              : `Started thread (${tid.slice(0, 8)}…)`
             : isZh
               ? "🚀 已新建独立会话"
               : "Delegated thread started",

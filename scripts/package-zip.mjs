@@ -10,10 +10,12 @@ const outPath = join(outDir, `codexhost-${manifest.id}-v${manifest.version}.zip`
 
 const PACKAGE_FILES = [
   "manifest.json",
+  "shared/i18n.mjs",
+  "shared/panel.mjs",
+  "page/index.mjs",
+  "page/style.css",
   "web/index.mjs",
-  "web/i18n.mjs",
   "web/composer.mjs",
-  "web/panel.mjs",
   "web/sidebar-tab.mjs",
   "web/style.css",
   "backend/index.mjs",
@@ -22,12 +24,16 @@ const PACKAGE_FILES = [
   "backend/llm-runner.mjs",
   "backend/engine.mjs",
   "assets/icon.png",
+  "assets/preview-light.png",
+  "assets/preview-dark.png",
   "README.md",
   "LICENSE",
 ];
 
 const LIMITS = {
   icon: 128 * 1024,
+  screenshot: 512 * 1024,
+  screenshotsTotal: 2 * 1024 * 1024,
   style: 256 * 1024,
   script: 2 * 1024 * 1024,
   zip: 64 * 1024 * 1024,
@@ -109,10 +115,17 @@ function buildZip(entries) {
   return Buffer.concat([...localParts, centralDir, eocd]);
 }
 
+let screenshotsTotal = 0;
 const entries = PACKAGE_FILES.map((relPath) => {
   const data = readFileSync(join(rootDir, relPath));
   if (relPath === manifest.icon && data.length > LIMITS.icon) {
     throw new Error(`Icon exceeds ${LIMITS.icon} bytes: ${data.length}`);
+  }
+  if (Array.isArray(manifest.screenshots) && manifest.screenshots.includes(relPath)) {
+    if (data.length > LIMITS.screenshot) {
+      throw new Error(`Screenshot ${relPath} exceeds ${LIMITS.screenshot} bytes: ${data.length}`);
+    }
+    screenshotsTotal += data.length;
   }
   if (relPath.endsWith(".css") && data.length > LIMITS.style) {
     throw new Error(`Style ${relPath} exceeds ${LIMITS.style} bytes: ${data.length}`);
@@ -122,6 +135,10 @@ const entries = PACKAGE_FILES.map((relPath) => {
   }
   return { name: relPath, data };
 });
+
+if (screenshotsTotal > LIMITS.screenshotsTotal) {
+  throw new Error(`Total screenshots size exceeds ${LIMITS.screenshotsTotal} bytes: ${screenshotsTotal}`);
+}
 
 mkdirSync(outDir, { recursive: true });
 const zip = buildZip(entries);

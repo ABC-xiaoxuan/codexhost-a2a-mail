@@ -30,7 +30,7 @@ jobs:
           node-version: "22"
       - name: Verify syntax
         run: |
-          for f in web/*.mjs backend/*.mjs scripts/*.mjs; do
+          for f in shared/*.mjs page/*.mjs web/*.mjs backend/*.mjs scripts/*.mjs; do
             node --check "$f"
           done
       - name: Build extension ZIP

@@ -125,6 +125,8 @@ function runDelegateStart(cliBinary, args, stdinText, timeoutMs = 20_000) {
 
 export function createA2AEngine({
   dataDir = "",
+  readHostSettings = null,
+  writeHostSettings = null,
   fetchFn = globalThis.fetch,
   webSocketCtor = globalThis.WebSocket,
   llmRunner = runIsolatedReplyLlm,
@@ -133,7 +135,7 @@ export function createA2AEngine({
   nowFn = () => Date.now(),
 } = {}) {
   const storePath = dataDir ? join(dataDir, "a2a-mail.json") : "";
-  const settingsCachePath = dataDir ? join(dataDir, "a2a-settings-cache.json") : "";
+  const legacySettingsCachePath = dataDir ? join(dataDir, "a2a-settings-cache.json") : "";
   const httpClient = new RelayHttpClient({ fetchFn });
 
   let settings = normalizeSettings(null);
@@ -199,11 +201,19 @@ export function createA2AEngine({
     return writeChain;
   }
 
-  function persistSettingsCache() {
-    if (!settingsCachePath) return Promise.resolve();
+  async function persistSettings(persistToHost = false) {
+    if (persistToHost && typeof writeHostSettings === "function") {
+      try {
+        await writeHostSettings({ ...settings });
+        return;
+      } catch {
+        // fall through to local cache fallback
+      }
+    }
+    if (!legacySettingsCachePath || typeof writeHostSettings === "function") return;
     const snapshot = { ...settings };
     writeChain = writeChain
-      .then(() => atomicWriteJson(settingsCachePath, snapshot))
+      .then(() => atomicWriteJson(legacySettingsCachePath, snapshot))
       .catch(() => {});
     return writeChain;
   }
@@ -257,11 +267,28 @@ export function createA2AEngine({
       }
     }
 
-    if (settingsCachePath) {
+    let loadedFromHost = false;
+    if (typeof readHostSettings === "function") {
       try {
-        const cached = JSON.parse(await readFile(settingsCachePath, "utf8"));
+        const hostSettings = await readHostSettings();
+        if (hostSettings && typeof hostSettings === "object" && Object.keys(hostSettings).length > 0) {
+          settings = normalizeSettings(hostSettings);
+          loadedFromHost = true;
+        }
+      } catch {
+        // fall back to legacy settings cache
+      }
+    }
+
+    if (!loadedFromHost && legacySettingsCachePath) {
+      try {
+        const cached = JSON.parse(await readFile(legacySettingsCachePath, "utf8"));
         if (cached && typeof cached === "object") {
           settings = normalizeSettings(cached);
+          // Smoothly migrate v1.0.0 settings cache into native Host settings.json.
+          if (typeof writeHostSettings === "function" && Object.keys(cached).length > 0) {
+            void Promise.resolve(writeHostSettings({ ...settings })).catch(() => {});
+          }
         }
       } catch {
         // ignore
@@ -330,12 +357,12 @@ export function createA2AEngine({
     }
   }
 
-  async function updateSettings(nextRaw) {
+  async function updateSettings(nextRaw, { persistToHost = false } = {}) {
     await ensureReady();
     const prevKey = `${settings.relayUrl}|${settings.nodeId}|${settings.tunnelSecret}`;
     settings = normalizeSettings({ ...settings, ...(nextRaw && typeof nextRaw === "object" ? nextRaw : {}) });
     const nextKey = `${settings.relayUrl}|${settings.nodeId}|${settings.tunnelSecret}`;
-    await persistSettingsCache();
+    await persistSettings(persistToHost);
     applyRuntimeConnections();
     if (nextKey !== prevKey && isConfigured() && enableBackground) {
       void syncNow();

@@ -1,5 +1,6 @@
-import { PANEL_TITLE, RIGHT_TAB_DESC, RIGHT_TAB_TITLE } from "./i18n.mjs";
-import { renderMainPanel } from "./panel.mjs";
+import { PANEL_TITLE, RIGHT_TAB_DESC, RIGHT_TAB_TITLE, detectLocale } from "../shared/i18n.mjs";
+import { renderMainPanel } from "../shared/panel.mjs";
+import { fillActiveComposer } from "./composer.mjs";
 import { renderSidebarTab } from "./sidebar-tab.mjs";
 
 const POLL_ACTIVE_MS = 6_000;
@@ -19,6 +20,17 @@ function isSafeIconUrl(url) {
   } catch {
     return false;
   }
+}
+
+function detectWebColorScheme() {
+  if (typeof document === "undefined") return "";
+  if (
+    document.body?.hasAttribute?.("data-ds-dark-theme") ||
+    document.documentElement?.getAttribute?.("data-theme") === "dark"
+  ) {
+    return "dark";
+  }
+  return "light";
 }
 
 export async function activate(api) {
@@ -138,9 +150,25 @@ export async function activate(api) {
     cleanups.push(() => document.removeEventListener("visibilitychange", onVisibility));
   }
 
+  const openThread =
+    typeof api.navigate?.openThread === "function"
+      ? (threadId) => {
+          try {
+            api.navigate.openThread(threadId);
+          } catch {
+            // ignore navigation errors
+          }
+        }
+      : null;
+
   const shared = {
     api,
     invoke,
+    canFillComposer: true,
+    fillComposer: fillActiveComposer,
+    openThread,
+    getLocale: () => detectLocale(),
+    getColorScheme: () => detectWebColorScheme(),
     getState: () => state,
     getSettings: () => settings,
     getActiveCwd: () => activeCwd,
@@ -187,23 +215,26 @@ export async function activate(api) {
   if (typeof api.rightSidebar?.registerTab === "function") {
     let iconUrl;
     try {
-      const candidate = api.assets?.url?.("assets/icon.png");
+      // api.assets.url is async per official HostExtension API spec; resolve safely for sync & async hosts.
+      const candidate = await Promise.resolve(api.assets?.url?.("assets/icon.png"));
       if (typeof candidate === "string" && isSafeIconUrl(candidate)) {
         iconUrl = candidate;
       }
     } catch {
       iconUrl = undefined;
     }
-    const unregisterRightTab = api.rightSidebar.registerTab({
-      id: "a2a-mail-sidebar",
-      title: RIGHT_TAB_TITLE,
-      description: RIGHT_TAB_DESC,
-      ...(iconUrl ? { icon: iconUrl } : {}),
-      showInGuide: true,
-      pinInStrip: true,
-      render: (container, context) => renderSidebarTab(container, context, shared),
-    });
-    if (typeof unregisterRightTab === "function") cleanups.push(unregisterRightTab);
+    if (!disposed && !api.signal?.aborted) {
+      const unregisterRightTab = api.rightSidebar.registerTab({
+        id: "a2a-mail-sidebar",
+        title: RIGHT_TAB_TITLE,
+        description: RIGHT_TAB_DESC,
+        ...(iconUrl ? { icon: iconUrl } : {}),
+        showInGuide: true,
+        pinInStrip: true,
+        render: (container, context) => renderSidebarTab(container, context, shared),
+      });
+      if (typeof unregisterRightTab === "function") cleanups.push(unregisterRightTab);
+    }
   }
 
   reschedulePoll();

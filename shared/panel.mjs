@@ -1,12 +1,11 @@
-import { copyToClipboard, fillActiveComposer } from "./composer.mjs";
 import {
   ACTIVITY_META,
   ACTOR_LABELS,
   ALLOW_RULE_PRESETS,
   KIND_LABELS,
   MODE_LABELS,
-  detectLocale,
   formatRelativeTime,
+  normalizeLocale,
 } from "./i18n.mjs";
 
 function el(tag, attrs = {}, children = []) {
@@ -37,6 +36,30 @@ function el(tag, attrs = {}, children = []) {
   return node;
 }
 
+async function copyTextFallback(text) {
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    ta.remove();
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
 function wsBadgeInfo(state, isZh) {
   if (!state?.configured) {
     return { tone: "muted", text: isZh ? "未配置中继" : "Relay not set" };
@@ -57,14 +80,9 @@ function wsBadgeInfo(state, isZh) {
   return { tone: "warn", text: isZh ? "重连中（HTTP 兜底）" : "Reconnecting (HTTP fallback)" };
 }
 
-export function renderMainPanel(container, panelSignal, shared) {
-  const locale = detectLocale();
-  const isZh = locale === "zh";
-  const modes = MODE_LABELS[locale];
-  const kinds = KIND_LABELS[locale];
-  const actMeta = ACTIVITY_META[locale];
-  const actors = ACTOR_LABELS[locale];
-  const presets = ALLOW_RULE_PRESETS[locale];
+export function renderMainPanel(container, signal, shared) {
+  let locale = normalizeLocale(shared.getLocale?.());
+  let colorScheme = shared.getColorScheme?.() || "";
 
   let activeTab = "inbox"; // inbox | compose | contacts | activity
   let selectedThreadId = "";
@@ -83,8 +101,8 @@ export function renderMainPanel(container, panelSignal, shared) {
   let savingSetup = false;
 
   const expandedLlmIds = new Set();
-  const replyDrafts = new Map(); // threadId -> { forUser, forLlm, expectReply, initializedFromDraftId }
-  const ruleDrafts = new Map(); // contactKey -> string
+  const replyDrafts = new Map();
+  const ruleDrafts = new Map();
 
   const composeDraft = {
     to: "",
@@ -103,22 +121,13 @@ export function renderMainPanel(container, panelSignal, shared) {
   };
 
   let toastTimer = null;
-  let toastState = null; // { text, tone }
+  let toastState = null; // { text, tone, actionLabel?, onAction? }
   let lastRenderDigest = "";
   let destroyed = false;
 
   const root = el("div", { class: "cx-a2a-root cx-a2a-panel" });
+  if (colorScheme) root.setAttribute("data-color-scheme", colorScheme);
   container.replaceChildren(root);
-
-  function showToast(text, tone = "info") {
-    toastState = { text, tone };
-    if (toastTimer) clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
-      toastState = null;
-      renderToast();
-    }, 3600);
-    renderToast();
-  }
 
   let toastHost = null;
   function renderToast() {
@@ -126,13 +135,37 @@ export function renderMainPanel(container, panelSignal, shared) {
     toastHost.replaceChildren();
     if (!toastState) return;
     toastHost.appendChild(
-      el("div", { class: `cx-a2a-toast cx-a2a-toast-${toastState.tone}`, text: toastState.text }),
+      el("div", { class: `cx-a2a-toast cx-a2a-toast-${toastState.tone}` }, [
+        el("span", { text: toastState.text }),
+        toastState.actionLabel && typeof toastState.onAction === "function"
+          ? el("button", {
+              type: "button",
+              class: "cx-a2a-toast-action",
+              text: toastState.actionLabel,
+              onClick: toastState.onAction,
+            })
+          : null,
+      ]),
     );
+  }
+
+  function showToast(text, tone = "info", action = null) {
+    toastState = {
+      text,
+      tone,
+      ...(action ? { actionLabel: action.label, onAction: action.onClick } : {}),
+    };
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => {
+      toastState = null;
+      renderToast();
+    }, action ? 6000 : 3600);
+    renderToast();
   }
 
   function syncSetupDraftFromSettings() {
     if (setupDraft.loaded) return;
-    const s = shared.getSettings() || {};
+    const s = shared.getSettings?.() || {};
     setupDraft.relayUrl = String(s.relayUrl || "");
     setupDraft.nodeId = String(s.nodeId || "");
     setupDraft.tunnelSecret = String(s.tunnelSecret || "");
@@ -156,6 +189,7 @@ export function renderMainPanel(container, panelSignal, shared) {
   }
 
   async function handleSync() {
+    const isZh = locale === "zh";
     if (syncing) return;
     syncing = true;
     render(true);
@@ -186,17 +220,19 @@ export function renderMainPanel(container, panelSignal, shared) {
   }
 
   async function handleTestConnection() {
+    const isZh = locale === "zh";
     if (testingConn) return;
     testingConn = true;
     render(true);
     try {
-      const override = setupExpanded || !shared.getState()?.configured
-        ? {
-            relayUrl: setupDraft.relayUrl,
-            nodeId: setupDraft.nodeId,
-            tunnelSecret: setupDraft.tunnelSecret,
-          }
-        : null;
+      const override =
+        setupExpanded || !shared.getState()?.configured
+          ? {
+              relayUrl: setupDraft.relayUrl,
+              nodeId: setupDraft.nodeId,
+              tunnelSecret: setupDraft.tunnelSecret,
+            }
+          : null;
       const res = await shared.invoke("testConnection", override || {});
       if (res?.ok) {
         const count = Array.isArray(res.peers) ? res.peers.length : 0;
@@ -219,6 +255,7 @@ export function renderMainPanel(container, panelSignal, shared) {
   }
 
   async function handleSaveSetup(e) {
+    const isZh = locale === "zh";
     e?.preventDefault?.();
     if (savingSetup) return;
     if (!setupDraft.relayUrl.trim() || !setupDraft.nodeId.trim() || !setupDraft.tunnelSecret.trim()) {
@@ -246,6 +283,7 @@ export function renderMainPanel(container, panelSignal, shared) {
   }
 
   async function handleImportSwarmunityHint() {
+    const isZh = locale === "zh";
     try {
       const res = await shared.invoke("importSwarmunityConfig", {});
       if (res?.ok && res.relayUrl) {
@@ -266,6 +304,7 @@ export function renderMainPanel(container, panelSignal, shared) {
   }
 
   async function handleSendNew(e) {
+    const isZh = locale === "zh";
     e.preventDefault();
     if (sending) return;
     if (!composeDraft.to.trim()) {
@@ -311,6 +350,7 @@ export function renderMainPanel(container, panelSignal, shared) {
   }
 
   async function handleSendReply(e, thread, lastInMsg) {
+    const isZh = locale === "zh";
     e.preventDefault();
     if (!thread || sending) return;
     const draft = getReplyDraft(thread, lastInMsg);
@@ -357,6 +397,7 @@ export function renderMainPanel(container, panelSignal, shared) {
   }
 
   async function handleDraftReply(msgId, threadId) {
+    const isZh = locale === "zh";
     if (draftingMsgId) return;
     draftingMsgId = msgId;
     render(true);
@@ -377,7 +418,7 @@ export function renderMainPanel(container, panelSignal, shared) {
               : "Draft ready in reply box"
             : isZh
               ? `🛡️ 放行标准提示未通过，已留参考草稿：${res.draft.policy_reason || ""}`
-              : `Policy check flagged — draft placed below`,
+              : "Policy check flagged — draft placed below",
           res.draft.policy_passed ? "ok" : "warn",
         );
       }
@@ -390,6 +431,7 @@ export function renderMainPanel(container, panelSignal, shared) {
   }
 
   async function handleHandoffFill(msgId) {
+    const isZh = locale === "zh";
     if (handingOff) return;
     handingOff = true;
     render(true);
@@ -398,11 +440,8 @@ export function renderMainPanel(container, panelSignal, shared) {
         msgId,
         instruction: handoffInstruction.trim(),
       });
-      const filled = fillActiveComposer(res.prompt);
-      let copied = false;
-      if (!filled) {
-        copied = await copyToClipboard(res.prompt);
-      }
+      const filled = typeof shared.fillComposer === "function" ? shared.fillComposer(res.prompt) : false;
+      const copied = filled ? false : await copyTextFallback(res.prompt);
       handoffMsgId = "";
       handoffInstruction = "";
       await shared.refreshState();
@@ -411,12 +450,12 @@ export function renderMainPanel(container, panelSignal, shared) {
       } else if (copied) {
         showToast(
           isZh
-            ? "📋 当前页面无输入框，已复制到剪贴板（切回会话粘贴即可，或在右侧栏直接一键填入）"
+            ? "📋 已复制转交提示词到剪贴板，切回任意会话粘贴即可（或直接使用「新建独立会话处理」）"
             : "Copied handoff prompt to clipboard",
           "ok",
         );
       } else {
-        showToast(isZh ? "已生成转交内容，请切到右侧栏点击一键填入" : "Handoff prepared", "warn");
+        showToast(isZh ? "已生成转交内容，请使用「新建独立会话处理」" : "Handoff prepared", "warn");
       }
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
@@ -427,6 +466,7 @@ export function renderMainPanel(container, panelSignal, shared) {
   }
 
   async function handleHandoffDelegate(msgId) {
+    const isZh = locale === "zh";
     if (handingOff) return;
     handingOff = true;
     render(true);
@@ -435,21 +475,28 @@ export function renderMainPanel(container, panelSignal, shared) {
         msgId,
         instruction: handoffInstruction.trim(),
         harness: handoffHarness || shared.getState()?.handoff_harness || "antigravity",
-        cwd: shared.getActiveCwd() || "",
+        cwd: shared.getActiveCwd?.() || "",
       });
       handoffMsgId = "";
       handoffInstruction = "";
       await shared.refreshState();
-      const tid = res?.delegated?.threadId || res?.delegated?.thread?.id || "";
+      const tid = String(res?.delegated?.threadId || res?.delegated?.thread?.id || "").trim();
+      const canOpen = Boolean(tid && typeof shared.openThread === "function");
       showToast(
         tid
           ? isZh
-            ? `🚀 已新建独立 CH 会话（${String(tid).slice(0, 8)}…）处理此封外联来信`
-            : `Started delegated thread (${String(tid).slice(0, 8)}…)`
+            ? `🚀 已新建独立 CH 会话（${tid.slice(0, 8)}…）处理此封外联来信`
+            : `Started delegated thread (${tid.slice(0, 8)}…)`
           : isZh
             ? "🚀 已新建独立 CH 会话处理此封外联来信"
             : "Started delegated CodexHost thread",
         "ok",
+        canOpen
+          ? {
+              label: isZh ? "↗ 打开会话" : "↗ Open Thread",
+              onClick: () => shared.openThread(tid),
+            }
+          : null,
       );
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
@@ -460,6 +507,8 @@ export function renderMainPanel(container, panelSignal, shared) {
   }
 
   async function handleChangeContactMode(contactKey, replyMode) {
+    const isZh = locale === "zh";
+    const modes = MODE_LABELS[locale];
     updatingContact = contactKey;
     render(true);
     try {
@@ -480,6 +529,7 @@ export function renderMainPanel(container, panelSignal, shared) {
   }
 
   async function handleSaveAllowRule(contactKey, ruleText) {
+    const isZh = locale === "zh";
     updatingContact = contactKey;
     render(true);
     try {
@@ -498,6 +548,7 @@ export function renderMainPanel(container, panelSignal, shared) {
   }
 
   async function handleDeleteThread(threadId) {
+    const isZh = locale === "zh";
     try {
       await shared.invoke("deleteThread", { threadId });
       if (selectedThreadId === threadId) selectedThreadId = "";
@@ -533,8 +584,9 @@ export function renderMainPanel(container, panelSignal, shared) {
   }
 
   function renderSetupCard(state) {
+    const isZh = locale === "zh";
     syncSetupDraftFromSettings();
-    const form = el("form", { class: "cx-a2a-setup-card", onSubmit: handleSaveSetup }, [
+    return el("form", { class: "cx-a2a-setup-card", onSubmit: handleSaveSetup }, [
       el("div", { class: "cx-a2a-setup-head" }, [
         el("div", {}, [
           el("h4", { text: isZh ? "连接 CodexHost 专属 SAP/1 中继服务器" : "Connect Dedicated SAP/1 Relay Server" }),
@@ -626,10 +678,12 @@ export function renderMainPanel(container, panelSignal, shared) {
         ]),
       ]),
     ]);
-    return form;
   }
 
   function renderInbox(state) {
+    const isZh = locale === "zh";
+    const modes = MODE_LABELS[locale];
+    const kinds = KIND_LABELS[locale];
     const threads = state?.threads || [];
     if (threads.length === 0) {
       return el("div", { class: "cx-a2a-empty" }, [
@@ -724,6 +778,14 @@ export function renderMainPanel(container, panelSignal, shared) {
           class: "cx-a2a-muted-sm",
           text: isZh ? "尚未收到对方回信（收到来信后可配自动回复）" : "Policy unlocks after receiving a reply",
         });
+
+    const fillBtnLabel = shared.canFillComposer
+      ? isZh
+        ? "📥 填入当前输入框"
+        : "📥 Fill Composer"
+      : isZh
+        ? "📋 复制转交内容"
+        : "📋 Copy Prompt";
 
     const msgNodes = (activeThread.messages || []).map((m) => {
       const env = m.envelope || {};
@@ -850,7 +912,7 @@ export function renderMainPanel(container, panelSignal, shared) {
                     type: "button",
                     class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
                     disabled: handingOff,
-                    text: isZh ? "📥 填入当前输入框" : "📥 Fill Composer",
+                    text: fillBtnLabel,
                     onClick: () => handleHandoffFill(m.id),
                   }),
                   el("button", {
@@ -956,6 +1018,7 @@ export function renderMainPanel(container, panelSignal, shared) {
   }
 
   function renderCompose(state) {
+    const isZh = locale === "zh";
     const peerChips = peersLoading
       ? el("div", { class: "cx-a2a-muted-sm", text: isZh ? "正在查询同中继可达节点…" : "Loading relay peers…" })
       : peers.length > 0
@@ -1065,6 +1128,9 @@ export function renderMainPanel(container, panelSignal, shared) {
   }
 
   function renderContacts(state) {
+    const isZh = locale === "zh";
+    const modes = MODE_LABELS[locale];
+    const presets = ALLOW_RULE_PRESETS[locale];
     const contacts = state?.contacts || [];
     const intro = el("div", {
       class: "cx-a2a-info-banner",
@@ -1181,6 +1247,9 @@ export function renderMainPanel(container, panelSignal, shared) {
   }
 
   function renderActivity(state) {
+    const isZh = locale === "zh";
+    const actMeta = ACTIVITY_META[locale];
+    const actors = ACTOR_LABELS[locale];
     const logs = state?.activity_log || [];
     const intro = el("div", {
       class: "cx-a2a-info-banner",
@@ -1230,6 +1299,8 @@ export function renderMainPanel(container, panelSignal, shared) {
 
   function computeDigest(state) {
     return JSON.stringify({
+      locale,
+      colorScheme,
       tab: activeTab,
       selectedThreadId,
       configured: state?.configured,
@@ -1260,7 +1331,8 @@ export function renderMainPanel(container, panelSignal, shared) {
   }
 
   function isUserTypingInsideRoot() {
-    const active = document.activeElement;
+    const rootNode = typeof root.getRootNode === "function" ? root.getRootNode() : document;
+    const active = rootNode?.activeElement || document.activeElement;
     if (!active || !root.contains(active)) return false;
     const tag = active.tagName;
     return tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT";
@@ -1275,10 +1347,13 @@ export function renderMainPanel(container, panelSignal, shared) {
     }
     lastRenderDigest = digest;
 
+    const isZh = locale === "zh";
     const badge = wsBadgeInfo(state, isZh);
     const unread = Number(state?.unread_count || 0);
     const contactsCount = state?.contacts?.length || 0;
     const activityCount = state?.activity_log?.length || 0;
+
+    if (colorScheme) root.setAttribute("data-color-scheme", colorScheme);
 
     toastHost = el("div", { class: "cx-a2a-toast-host" });
     renderToast();
@@ -1384,12 +1459,29 @@ export function renderMainPanel(container, panelSignal, shared) {
     root.replaceChildren(shell);
   }
 
-  const stopMount = shared.trackViewMounted();
-  const stopState = shared.onStateChange(() => render(false));
-  const stopSettings = shared.onSettingsChange(() => {
-    setupDraft.loaded = false;
-    render(false);
-  });
+  const stopMount = shared.trackViewMounted?.() || (() => {});
+  const stopState = shared.onStateChange?.(() => render(false)) || (() => {});
+  const stopSettings =
+    shared.onSettingsChange?.(() => {
+      setupDraft.loaded = false;
+      render(false);
+    }) || (() => {});
+  const stopLocale =
+    shared.onLocaleChange?.((next) => {
+      const normalized = normalizeLocale(next);
+      if (normalized !== locale) {
+        locale = normalized;
+        render(true);
+      }
+    }) || (() => {});
+  const stopScheme =
+    shared.onColorSchemeChange?.((next) => {
+      const scheme = String(next || "");
+      if (scheme !== colorScheme) {
+        colorScheme = scheme;
+        render(true);
+      }
+    }) || (() => {});
 
   render(true);
   void loadPeers();
@@ -1401,7 +1493,9 @@ export function renderMainPanel(container, panelSignal, shared) {
     stopMount();
     stopState();
     stopSettings();
+    stopLocale();
+    stopScheme();
   };
-  panelSignal?.addEventListener?.("abort", cleanup, { once: true });
+  signal?.addEventListener?.("abort", cleanup, { once: true });
   return cleanup;
 }

@@ -1,13 +1,27 @@
 import { createA2AEngine } from "./engine.mjs";
 
-export function activate(ctx) {
+export async function activate(ctx) {
   const dataDir =
     ctx && typeof ctx.dataDir === "string" && ctx.dataDir.length > 0 ? ctx.dataDir : "";
-  const engine = createA2AEngine({ dataDir });
+  const readHostSettings =
+    ctx && typeof ctx.readSettings === "function" ? () => ctx.readSettings() : null;
+  const writeHostSettings =
+    ctx && typeof ctx.writeSettings === "function" ? (values) => ctx.writeSettings(values) : null;
 
-  ctx.handle("updateSettings", async (params) =>
-    engine.updateSettings(params && typeof params === "object" ? params : {}),
-  );
+  const engine = createA2AEngine({
+    dataDir,
+    readHostSettings,
+    writeHostSettings,
+  });
+
+  // Load persisted Host settings immediately so background WS + sync start headless without any open UI.
+  await engine.ensureReady();
+
+  ctx.handle("updateSettings", async (params) => {
+    const obj = params && typeof params === "object" ? params : {};
+    const { _persistToHost, ...rest } = obj;
+    return engine.updateSettings(rest, { persistToHost: Boolean(_persistToHost) });
+  });
   ctx.handle("getState", async () => engine.getState());
   ctx.handle("syncNow", async () => engine.syncNow());
   ctx.handle("listPeers", async () => engine.listPeers());

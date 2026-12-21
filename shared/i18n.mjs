@@ -13,9 +13,15 @@ export const RIGHT_TAB_DESC = {
   "zh-CN": "SAP/1 跨节点助理收发信与一键转交当前会话",
 };
 
-export function detectLocale() {
-  const lang = String(globalThis.document?.documentElement?.lang || globalThis.navigator?.language || "zh-CN").toLowerCase();
+export function normalizeLocale(raw) {
+  const lang = String(
+    raw || globalThis.document?.documentElement?.lang || globalThis.navigator?.language || "zh-CN",
+  ).toLowerCase();
   return lang.startsWith("zh") ? "zh" : "en";
+}
+
+export function detectLocale() {
+  return normalizeLocale("");
 }
 
 export const MODE_LABELS = {

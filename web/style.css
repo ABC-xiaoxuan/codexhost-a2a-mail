@@ -706,6 +706,9 @@ body[data-ds-dark-theme] .cx-a2a-root,
 
 .cx-a2a-toast {
   pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
   padding: 8px 14px;
   border-radius: 999px;
   font-size: 12px;
@@ -713,6 +716,23 @@ body[data-ds-dark-theme] .cx-a2a-root,
   background: #111827;
   color: #f8fafc;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+}
+
+.cx-a2a-toast-action {
+  appearance: none;
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  color: #ffffff;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 9px;
+  cursor: pointer;
+}
+
+.cx-a2a-toast-action:hover {
+  background: rgba(255, 255, 255, 0.24);
 }
 
 .cx-a2a-toast-ok {

@@ -354,12 +354,26 @@ test("RelayWsClient authenticates, handles ping, and acks a2a_deliver frames", a
   ws.dispose();
 });
 
-test("Backend activate(ctx) registers all RPC handlers and cleans up cleanly", async () => {
+test("Backend activate(ctx) loads native ctx.readSettings() headlessly and registers all RPC handlers", async () => {
   const handlers = new Map();
   const tempDir = await mkdtemp(join(tmpdir(), "ch-a2a-act-"));
+  let storedHostSettings = {
+    relayUrl: "https://ch-relay.example.com",
+    nodeId: "ch-headless-node",
+    tunnelSecret: "host-secret",
+    enableRealtimeWs: false,
+    syncIntervalSec: "0",
+  };
+  let writeCount = 0;
+
   try {
-    const dispose = activateBackend({
+    const dispose = await activateBackend({
       dataDir: tempDir,
+      readSettings: async () => ({ ...storedHostSettings }),
+      writeSettings: async (next) => {
+        writeCount += 1;
+        storedHostSettings = { ...next };
+      },
       handle: (name, fn) => handlers.set(name, fn),
     });
     for (const name of [
@@ -381,9 +395,97 @@ test("Backend activate(ctx) registers all RPC handlers and cleans up cleanly", a
     }
     const state = await handlers.get("getState")();
     assert.equal(state.ok, true);
-    assert.equal(state.configured, false);
+    assert.equal(state.configured, true);
+    assert.equal(state.self_node, "ch-headless-node");
+
+    await handlers.get("updateSettings")({
+      nodeId: "ch-updated-node",
+      _persistToHost: true,
+    });
+    assert.equal(writeCount, 1);
+    assert.equal(storedHostSettings.nodeId, "ch-updated-node");
     dispose();
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }
+});
+
+test("Manifest v2 complies with official CodexHost Host Extension contract", async () => {
+  const { readFile, access } = await import("node:fs/promises");
+  const { dirname } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
+  const manifest = JSON.parse(await readFile(join(rootDir, "manifest.json"), "utf8"));
+
+  assert.equal(manifest.manifestVersion, 2);
+  assert.match(manifest.id, /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/);
+  assert.ok(manifest.name.en && manifest.name["zh-CN"]);
+  assert.ok(manifest.description.en && manifest.description["zh-CN"]);
+
+  const allowedCategories = new Set(["appearance", "interface", "workflow", "analytics", "integrations", "tools"]);
+  for (const c of manifest.categories || []) {
+    assert.ok(allowedCategories.has(c), `unexpected category: ${c}`);
+  }
+
+  assert.equal(manifest.page?.apiVersion, 1);
+  assert.equal(manifest.web?.apiVersion, 1);
+  assert.equal(manifest.backend?.apiVersion, 1);
+  assert.notEqual(manifest.backend.entry, manifest.page.entry);
+  assert.notEqual(manifest.backend.entry, manifest.web.entry);
+
+  for (const rel of [
+    manifest.icon,
+    ...(manifest.screenshots || []),
+    manifest.page.entry,
+    manifest.page.style,
+    manifest.web.entry,
+    manifest.web.style,
+    manifest.backend.entry,
+  ]) {
+    await access(join(rootDir, rel));
+  }
+});
+
+test("Web activate(api) awaits async api.assets.url() before registering right sidebar tab", async () => {
+  const { activate: activateWeb } = await import("../web/index.mjs");
+  const registeredPanels = [];
+  const registeredTabs = [];
+  const controller = new AbortController();
+
+  const dispose = await activateWeb({
+    signal: controller.signal,
+    storage: {
+      get: async () => ({}),
+      set: async () => {},
+      onChange: () => () => {},
+    },
+    backend: {
+      invoke: async (method) => {
+        if (method === "getState") {
+          return { ok: true, configured: false, threads: [], contacts: [], activity_log: [], ws: {} };
+        }
+        return { ok: true };
+      },
+    },
+    assets: {
+      url: async (rel) => `/host-extensions/a2a-mail/${rel}`,
+    },
+    panels: {
+      register: (def) => {
+        registeredPanels.push(def);
+        return () => {};
+      },
+    },
+    rightSidebar: {
+      registerTab: (def) => {
+        registeredTabs.push(def);
+        return () => {};
+      },
+    },
+  });
+
+  assert.equal(registeredPanels.length, 1);
+  assert.equal(registeredTabs.length, 1);
+  assert.equal(registeredTabs[0].icon, "/host-extensions/a2a-mail/assets/icon.png");
+  dispose();
 });
