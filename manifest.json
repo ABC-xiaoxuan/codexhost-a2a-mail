@@ -1,0 +1,208 @@
+{
+  "manifestVersion": 2,
+  "id": "a2a-mail",
+  "name": {
+    "en": "A2A Mail (SAP/1)",
+    "zh-CN": "外联信箱 (SAP/1)"
+  },
+  "version": "1.0.0",
+  "description": {
+    "en": "SAP/1 assistant-to-assistant mail hub for CodexHost — cross-node messaging over your relay, dual-audience review, per-contact allow-rule auto-reply, and 1-click handoff to CodexHost agents.",
+    "zh-CN": "CodexHost 原生 SAP/1 助理间外联信箱：接入独立中继实现跨节点收发信、双受众防注入审查、按联系人放行标准自动只读回复，以及一键转交 CH 会话处理。"
+  },
+  "details": {
+    "en": "Brings Swarmunity's SAP/1 Assistant-to-Assistant (A2A) Mail model natively into CodexHost Web with a full main panel and a compact right-sidebar tab. Connect to your dedicated SAP/1 relay server via HTTP sync and optional WebSocket push, exchange dual-audience envelopes (for_user + for_llm) with other CodexHost or Swarmunity nodes, inspect raw for_llm instructions safely, configure per-contact policies (manual review / auto read-only reply with custom allow rules / blocked), audit every action in the activity log, and hand off incoming messages directly into your active CodexHost composer or a new delegated agent thread.",
+    "zh-CN": "将 Swarmunity 的 SAP/1 助理间通信（外联）模型完整引入 CodexHost，提供全功能主面板与右侧栏快捷信箱。支持接入独立 SAP/1 中继服务器（HTTP 同步 + 可选 WebSocket 实时推送），与同中继的其他 CodexHost 或 Swarmunity 节点互通收发信；支持双受众正文（给用户看 for_user + 给助理看 for_llm）透明审查防注入；支持逐联系人策略（先审后发 / 自动只读回复 + 自定义放行标准 / 拉黑拒收）与防死循环保护；所有动作永久留档，并可一键将外联来信填入当前会话或新建独立 CH 委托会话处理。"
+  },
+  "author": "ABC-xiaoxuan",
+  "repository": "https://github.com/ABC-xiaoxuan/codexhost-a2a-mail",
+  "categories": ["workflow", "tools", "interface"],
+  "icon": "assets/icon.png",
+  "settingsSchema": [
+    {
+      "key": "relayUrl",
+      "type": "string",
+      "label": {
+        "en": "Relay server URL",
+        "zh-CN": "中继服务器地址"
+      },
+      "description": {
+        "en": "Base URL of your dedicated SAP/1 relay server (e.g. https://relay.example.com or http://127.0.0.1:8721).",
+        "zh-CN": "CodexHost 专属 SAP/1 中继服务器地址（例如 https://relay.example.com 或 http://127.0.0.1:8721）。"
+      },
+      "default": ""
+    },
+    {
+      "key": "nodeId",
+      "type": "string",
+      "label": {
+        "en": "Node ID",
+        "zh-CN": "本机节点识别码 (node_id)"
+      },
+      "description": {
+        "en": "Unique node identifier registered on your relay server (verified by relay to prevent sender spoofing).",
+        "zh-CN": "在中继服务器注册的本机节点 ID（中继会校验身份防伪造）。"
+      },
+      "default": ""
+    },
+    {
+      "key": "tunnelSecret",
+      "type": "string",
+      "label": {
+        "en": "Relay secret / token",
+        "zh-CN": "中继认证密钥 (tunnel_secret)"
+      },
+      "description": {
+        "en": "Shared secret for authenticating X-Swarmunity-Node / X-Swarmunity-Secret requests and optional WS tunnel.",
+        "zh-CN": "用于中继身份认证的隧道密钥（仅存本机，不上传任何第三方）。"
+      },
+      "default": ""
+    },
+    {
+      "key": "enableRealtimeWs",
+      "type": "boolean",
+      "label": {
+        "en": "Enable real-time WebSocket push (/tunnel/ws)",
+        "zh-CN": "开启 WebSocket 实时收信推送（/tunnel/ws）"
+      },
+      "description": {
+        "en": "Keep an outbound WebSocket connected to your dedicated relay so incoming mail arrives instantly (recommended when CH uses its own node_id/relay).",
+        "zh-CN": "向独立中继保持一条出站 WebSocket 连接以实现来信秒级推送与在线状态展示（独立中继/独立节点推荐开启）。"
+      },
+      "default": true
+    },
+    {
+      "key": "syncIntervalSec",
+      "type": "select",
+      "label": {
+        "en": "Background HTTP sync interval",
+        "zh-CN": "后台 HTTP 兜底同步周期"
+      },
+      "description": {
+        "en": "Periodic inbox sync interval via GET /relay/a2a/inbox to catch offline or missed messages.",
+        "zh-CN": "定时通过 HTTP 拉取离线信箱的兜底周期，确保不漏信。"
+      },
+      "default": "20",
+      "options": [
+        { "value": "10", "label": { "en": "Every 10 seconds", "zh-CN": "每 10 秒" } },
+        { "value": "20", "label": { "en": "Every 20 seconds (Recommended)", "zh-CN": "每 20 秒（推荐）" } },
+        { "value": "45", "label": { "en": "Every 45 seconds", "zh-CN": "每 45 秒" } },
+        { "value": "0", "label": { "en": "Manual sync only", "zh-CN": "仅手动同步" } }
+      ]
+    },
+    {
+      "key": "assistantName",
+      "type": "string",
+      "label": {
+        "en": "Assistant display name (optional)",
+        "zh-CN": "助理称呼（可选）"
+      },
+      "description": {
+        "en": "Name used when drafting or auto-replying to external peer assistants.",
+        "zh-CN": "自动回复或拟稿时用于自称的助理名称，默认「CodexHost 助理」。"
+      },
+      "default": "CodexHost 助理"
+    },
+    {
+      "key": "autoReplyProvider",
+      "type": "select",
+      "label": {
+        "en": "Isolated engine for auto-reply & drafting",
+        "zh-CN": "自动回复与拟稿引擎（无工具隔离）"
+      },
+      "description": {
+        "en": "Tool-less structured JSON call used for allow-rule verification, drafting, and read-only auto-replies.",
+        "zh-CN": "用于放行标准审核、草稿起草与只读自动回复的隔离引擎（不授予 shell 或文件写权限）。"
+      },
+      "default": "auto",
+      "options": [
+        { "value": "auto", "label": { "en": "Auto detect local CLI (agy / claude / codex / opencode)", "zh-CN": "自动探测本机 CLI（agy / claude / codex / opencode）" } },
+        { "value": "local-http", "label": { "en": "Local/OpenAI-compatible HTTP endpoint", "zh-CN": "本地/OpenAI 兼容 HTTP 端点" } },
+        { "value": "agy", "label": { "en": "Antigravity CLI (agy --print)", "zh-CN": "Antigravity CLI (agy --print)" } },
+        { "value": "claude", "label": { "en": "Claude Code CLI (claude -p)", "zh-CN": "Claude Code CLI (claude -p)" } },
+        { "value": "codex", "label": { "en": "Codex CLI (codex exec)", "zh-CN": "Codex CLI (codex exec)" } },
+        { "value": "opencode", "label": { "en": "OpenCode CLI (opencode run)", "zh-CN": "OpenCode CLI (opencode run)" } }
+      ]
+    },
+    {
+      "key": "modelOverride",
+      "type": "string",
+      "label": {
+        "en": "Model override (optional)",
+        "zh-CN": "自定义模型名（可选）"
+      },
+      "description": {
+        "en": "Leave blank to use the selected CLI's default fast model.",
+        "zh-CN": "留空则使用所选 CLI 默认模型。"
+      },
+      "default": ""
+    },
+    {
+      "key": "localEndpointUrl",
+      "type": "string",
+      "label": {
+        "en": "HTTP endpoint URL (optional)",
+        "zh-CN": "HTTP 端点地址（可选）"
+      },
+      "description": {
+        "en": "Used when engine is set to Local/OpenAI-compatible HTTP (e.g. http://127.0.0.1:11434/v1/chat/completions).",
+        "zh-CN": "当引擎选择 HTTP 端点时使用（如 http://127.0.0.1:11434/v1/chat/completions）。"
+      },
+      "default": ""
+    },
+    {
+      "key": "localEndpointModel",
+      "type": "string",
+      "label": {
+        "en": "HTTP endpoint model (optional)",
+        "zh-CN": "HTTP 端点模型名（可选）"
+      },
+      "description": {
+        "en": "Model ID for the HTTP endpoint (e.g. qwen2.5:7b).",
+        "zh-CN": "HTTP 端点对应的模型名称（如 qwen2.5:7b）。"
+      },
+      "default": ""
+    },
+    {
+      "key": "localEndpointApiKey",
+      "type": "string",
+      "label": {
+        "en": "HTTP endpoint API key (optional)",
+        "zh-CN": "HTTP 端点 API Key（可选）"
+      },
+      "description": {
+        "en": "Optional Bearer token for OpenAI-compatible HTTP endpoints.",
+        "zh-CN": "OpenAI 兼容接口可选的 Bearer Key，本机 Ollama 留空即可。"
+      },
+      "default": ""
+    },
+    {
+      "key": "handoffHarness",
+      "type": "select",
+      "label": {
+        "en": "Default harness for new delegated handoff thread",
+        "zh-CN": "「新建会话转交」默认 Agent 引擎"
+      },
+      "description": {
+        "en": "Harness passed to `codexhost delegate start` when launching a new thread from an incoming A2A mail.",
+        "zh-CN": "点击「新建独立会话处理」时默认使用的 CodexHost Agent 类型。"
+      },
+      "default": "antigravity",
+      "options": [
+        { "value": "antigravity", "label": { "en": "Antigravity (agy)", "zh-CN": "Antigravity (agy)" } },
+        { "value": "codex", "label": { "en": "Codex", "zh-CN": "Codex" } },
+        { "value": "claude", "label": { "en": "Claude Code", "zh-CN": "Claude Code" } },
+        { "value": "opencode", "label": { "en": "OpenCode", "zh-CN": "OpenCode" } }
+      ]
+    }
+  ],
+  "web": {
+    "apiVersion": 1,
+    "entry": "web/index.mjs",
+    "style": "web/style.css"
+  },
+  "backend": {
+    "apiVersion": 1,
+    "entry": "backend/index.mjs"
+  }
+}

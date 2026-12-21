@@ -1,0 +1,48 @@
+import { createA2AEngine } from "./engine.mjs";
+
+export function activate(ctx) {
+  const dataDir =
+    ctx && typeof ctx.dataDir === "string" && ctx.dataDir.length > 0 ? ctx.dataDir : "";
+  const engine = createA2AEngine({ dataDir });
+
+  ctx.handle("updateSettings", async (params) =>
+    engine.updateSettings(params && typeof params === "object" ? params : {}),
+  );
+  ctx.handle("getState", async () => engine.getState());
+  ctx.handle("syncNow", async () => engine.syncNow());
+  ctx.handle("listPeers", async () => engine.listPeers());
+  ctx.handle("testConnection", async (params) =>
+    engine.testConnection(params && typeof params === "object" ? params : null),
+  );
+  ctx.handle("sendMessage", async (params) =>
+    engine.sendMessage(params && typeof params === "object" ? params : {}),
+  );
+  ctx.handle("draftReply", async (params) =>
+    engine.draftReply(String(params?.msgId || "")),
+  );
+  ctx.handle("prepareHandoff", async (params) =>
+    engine.prepareHandoff(String(params?.msgId || ""), String(params?.instruction || "")),
+  );
+  ctx.handle("launchHandoffThread", async (params) =>
+    engine.launchHandoffThread(String(params?.msgId || ""), String(params?.instruction || ""), {
+      harness: String(params?.harness || ""),
+      cwd: String(params?.cwd || ""),
+    }),
+  );
+  ctx.handle("markThreadRead", async (params) =>
+    engine.markThreadRead(String(params?.threadId || "")),
+  );
+  ctx.handle("deleteThread", async (params) =>
+    engine.deleteThread(String(params?.threadId || "")),
+  );
+  ctx.handle("updateContact", async (params) =>
+    engine.updateContact(String(params?.contactKey || ""), {
+      ...(params?.reply_mode !== undefined ? { reply_mode: params.reply_mode } : {}),
+      ...(params?.allow_rule !== undefined ? { allow_rule: params.allow_rule } : {}),
+      ...(params?.note !== undefined ? { note: params.note } : {}),
+    }),
+  );
+  ctx.handle("importSwarmunityConfig", async () => engine.importSwarmunityConfig());
+
+  return () => engine.dispose();
+}

@@ -1,0 +1,17 @@
+{
+  "name": "codexhost-a2a-mail",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "CodexHost unified Host extension implementing the SAP/1 Assistant-to-Assistant (A2A) Mail model with dedicated relay support, per-contact allow-rule auto-reply, and 1-click CodexHost agent handoff.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ABC-xiaoxuan/codexhost-a2a-mail.git"
+  },
+  "scripts": {
+    "test": "node --test test/extension.test.mjs",
+    "icon": "node scripts/generate-icon.mjs",
+    "build": "node scripts/package-zip.mjs"
+  }
+}

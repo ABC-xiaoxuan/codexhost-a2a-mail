@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run unit & integration tests
+        run: npm test
+
+  package:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Verify syntax
+        run: |
+          for f in web/*.mjs backend/*.mjs scripts/*.mjs; do
+            node --check "$f"
+          done
+      - name: Build extension ZIP
+        run: npm run build
+      - name: Upload extension artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: codexhost-a2a-mail-zip
+          path: dist/*.zip
