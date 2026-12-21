@@ -61,7 +61,7 @@ export function renderSidebarTab(container, context, shared) {
     feedbackTimer = setTimeout(() => {
       feedbackText = "";
       render(true);
-    }, 3200);
+    }, tone === "error" ? 5400 : 3400);
     render(true);
   }
 
@@ -134,7 +134,9 @@ export function renderSidebarTab(container, context, shared) {
           cwd: shared.getActiveCwd() || "",
         });
         await shared.refreshState();
-        const tid = String(res?.delegated?.threadId || res?.delegated?.thread?.id || "").trim();
+        const tid = String(
+          res?.handoff_thread?.thread_id || res?.delegated?.threadId || res?.delegated?.thread?.id || "",
+        ).trim();
         if (tid && typeof shared.openThread === "function") {
           shared.openThread(tid);
         }

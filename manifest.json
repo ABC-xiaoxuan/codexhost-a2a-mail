@@ -5,7 +5,7 @@
     "en": "A2A Mail (SAP/1)",
     "zh-CN": "外联信箱 (SAP/1)"
   },
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": {
     "en": "SAP/1 assistant-to-assistant mail hub for CodexHost — cross-node messaging over your relay, dual-audience review, per-contact allow-rule auto-reply, and 1-click handoff to CodexHost agents.",
     "zh-CN": "CodexHost 原生 SAP/1 助理间外联信箱：接入独立中继实现跨节点收发信、双受众防注入审查、按联系人放行标准自动只读回复，以及一键转交 CH 会话处理。"
@@ -192,7 +192,7 @@
       "options": [
         { "value": "antigravity", "label": { "en": "Antigravity (agy)", "zh-CN": "Antigravity (agy)" } },
         { "value": "codex", "label": { "en": "Codex", "zh-CN": "Codex" } },
-        { "value": "claude", "label": { "en": "Claude Code", "zh-CN": "Claude Code" } },
+        { "value": "claude-code", "label": { "en": "Claude Code", "zh-CN": "Claude Code" } },
         { "value": "opencode", "label": { "en": "OpenCode", "zh-CN": "OpenCode" } }
       ]
     }

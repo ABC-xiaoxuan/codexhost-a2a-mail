@@ -109,6 +109,7 @@ export function renderMainPanel(container, signal, shared) {
   let handoffMsgId = "";
   let handoffInstruction = "";
   let handoffHarness = "";
+  let handoffError = "";
   let handingOff = false;
   let updatingContact = "";
   let setupExpanded = false;
@@ -498,6 +499,7 @@ export function renderMainPanel(container, signal, shared) {
     const isZh = locale === "zh";
     if (handingOff) return;
     handingOff = true;
+    handoffError = "";
     render(true);
     try {
       const res = await shared.invoke("prepareHandoff", {
@@ -508,6 +510,7 @@ export function renderMainPanel(container, signal, shared) {
       const copied = filled ? false : await copyTextFallback(res.prompt);
       handoffMsgId = "";
       handoffInstruction = "";
+      handoffError = "";
       await shared.refreshState();
       if (filled) {
         showToast(isZh ? "已填入当前 CH 会话输入框，可直接修改并发送" : "Inserted into active CodexHost composer", "ok");
@@ -522,7 +525,9 @@ export function renderMainPanel(container, signal, shared) {
         showToast(isZh ? "已生成转交内容，请使用「新建独立会话」" : "Handoff prepared", "warn");
       }
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "error");
+      const msg = err instanceof Error ? err.message : String(err);
+      handoffError = msg;
+      showToast(msg, "error");
     } finally {
       handingOff = false;
       render(true);
@@ -533,24 +538,40 @@ export function renderMainPanel(container, signal, shared) {
     const isZh = locale === "zh";
     if (handingOff) return;
     handingOff = true;
+    handoffError = "";
     render(true);
     try {
+      const rawHarness = handoffHarness || shared.getState()?.handoff_harness || "antigravity";
+      const normalizedHarness = rawHarness === "claude" ? "claude-code" : rawHarness;
       const res = await shared.invoke("launchHandoffThread", {
         msgId,
         instruction: handoffInstruction.trim(),
-        harness: handoffHarness || shared.getState()?.handoff_harness || "antigravity",
+        harness: normalizedHarness,
         cwd: shared.getActiveCwd?.() || "",
       });
       handoffMsgId = "";
       handoffInstruction = "";
+      handoffError = "";
       await shared.refreshState();
-      const tid = String(res?.delegated?.threadId || res?.delegated?.thread?.id || "").trim();
+      const tid = String(
+        res?.handoff_thread?.thread_id || res?.delegated?.threadId || res?.delegated?.thread?.id || "",
+      ).trim();
+      const deepLink = String(
+        res?.handoff_thread?.deep_link || res?.delegated?.deepLink || (tid ? `codex://threads/${tid}` : ""),
+      ).trim();
       const canOpen = Boolean(tid && typeof shared.openThread === "function");
+      if (canOpen) {
+        shared.openThread(tid);
+      }
       showToast(
         tid
           ? isZh
-            ? `已新建独立 CH 会话（${tid.slice(0, 8)}…）处理此封外联来信`
-            : `Started delegated thread (${tid.slice(0, 8)}…)`
+            ? canOpen
+              ? `已新建独立 CH 会话（${tid.slice(0, 8)}…）并自动打开`
+              : `已新建独立 CH 会话（${tid.slice(0, 8)}…），请在左侧会话列表查看`
+            : canOpen
+              ? `Started & opened thread (${tid.slice(0, 8)}…)`
+              : `Started delegated thread (${tid.slice(0, 8)}…)`
           : isZh
             ? "已新建独立 CH 会话处理此封外联来信"
             : "Started delegated CodexHost thread",
@@ -560,10 +581,21 @@ export function renderMainPanel(container, signal, shared) {
               label: isZh ? "打开会话 →" : "Open Thread →",
               onClick: () => shared.openThread(tid),
             }
-          : null,
+          : deepLink
+            ? {
+                label: isZh ? "复制会话链接" : "Copy Link",
+                onClick: () => {
+                  void copyTextFallback(deepLink).then((ok) => {
+                    if (ok) showToast(isZh ? `已复制 ${deepLink}` : `Copied ${deepLink}`, "info");
+                  });
+                },
+              }
+            : null,
       );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "error");
+      const msg = err instanceof Error ? err.message : String(err);
+      handoffError = msg;
+      showToast(msg, "error");
     } finally {
       handingOff = false;
       render(true);
@@ -1062,10 +1094,13 @@ export function renderMainPanel(container, signal, shared) {
             onClick: () => {
               if (handoffMsgId === m.id) {
                 handoffMsgId = "";
+                handoffError = "";
               } else {
                 handoffMsgId = m.id;
                 handoffInstruction = "";
-                handoffHarness = state?.handoff_harness || "antigravity";
+                handoffError = "";
+                const defaultH = state?.handoff_harness === "claude" ? "claude-code" : state?.handoff_harness;
+                handoffHarness = defaultH || "antigravity";
               }
               render(true);
             },
@@ -1074,6 +1109,45 @@ export function renderMainPanel(container, signal, shared) {
             el("span", { text: handoffMsgId === m.id ? (isZh ? "收起转助理" : "Close") : isZh ? "转交 CH 助理" : "Handoff to CH" }),
           ]),
         );
+        if (m.handoff_thread?.thread_id) {
+          const htid = String(m.handoff_thread.thread_id);
+          const hlink = String(m.handoff_thread.deep_link || `codex://threads/${htid}`);
+          const canJump = typeof shared.openThread === "function";
+          actions.push(
+            el("button", {
+              type: "button",
+              class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
+              title: hlink,
+              onClick: () => {
+                if (canJump) {
+                  shared.openThread(htid);
+                } else {
+                  void copyTextFallback(hlink).then((ok) => {
+                    showToast(
+                      ok
+                        ? isZh
+                          ? `已复制会话链接 ${hlink}，也可在左侧会话列表打开`
+                          : `Copied ${hlink}`
+                        : hlink,
+                      "info",
+                    );
+                  });
+                }
+              },
+            }, [
+              createIcon("external", 12),
+              el("span", {
+                text: canJump
+                  ? isZh
+                    ? `打开助理会话 (${htid.slice(0, 8)})`
+                    : `Open Thread (${htid.slice(0, 8)})`
+                  : isZh
+                    ? `助理会话 ${htid.slice(0, 8)}`
+                    : `Thread ${htid.slice(0, 8)}`,
+              }),
+            ]),
+          );
+        }
       }
 
       const policyCallout =
@@ -1126,7 +1200,10 @@ export function renderMainPanel(container, signal, shared) {
                   el(
                     "select",
                     {
-                      value: handoffHarness || state?.handoff_harness || "antigravity",
+                      value:
+                        (handoffHarness === "claude" ? "claude-code" : handoffHarness) ||
+                        (state?.handoff_harness === "claude" ? "claude-code" : state?.handoff_harness) ||
+                        "antigravity",
                       onChange: (ev) => {
                         handoffHarness = ev.target.value;
                       },
@@ -1134,15 +1211,19 @@ export function renderMainPanel(container, signal, shared) {
                     [
                       ["antigravity", "Antigravity (agy)"],
                       ["codex", "Codex"],
-                      ["claude", "Claude Code"],
+                      ["claude-code", "Claude Code"],
                       ["opencode", "OpenCode"],
-                    ].map(([val, label]) =>
-                      el("option", {
+                    ].map(([val, label]) => {
+                      const cur =
+                        (handoffHarness === "claude" ? "claude-code" : handoffHarness) ||
+                        (state?.handoff_harness === "claude" ? "claude-code" : state?.handoff_harness) ||
+                        "antigravity";
+                      return el("option", {
                         value: val,
                         text: label,
-                        ...((handoffHarness || state?.handoff_harness || "antigravity") === val ? { selected: "selected" } : {}),
-                      }),
-                    ),
+                        ...(cur === val ? { selected: "selected" } : {}),
+                      });
+                    }),
                   ),
                 ]),
                 el("div", { class: "cx-a2a-row-gap" }, [
@@ -1160,6 +1241,7 @@ export function renderMainPanel(container, signal, shared) {
                   }, [createIcon("external", 12), el("span", { text: handingOff ? (isZh ? "启动中…" : "Launching…") : isZh ? "新建独立会话" : "Start Thread" })]),
                 ]),
               ]),
+              handoffError ? el("div", { class: "cx-a2a-handoff-error", text: handoffError }) : null,
             ])
           : null;
 
@@ -1706,6 +1788,7 @@ export function renderMainPanel(container, signal, shared) {
       sending,
       draftingMsgId,
       handoffMsgId,
+      handoffError,
       handingOff,
       updatingContact,
       setupExpanded,

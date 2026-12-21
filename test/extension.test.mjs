@@ -14,7 +14,7 @@ import {
 } from "../backend/sap.mjs";
 import { RelayWsClient } from "../backend/relay-client.mjs";
 import { extractJsonObject, normalizeReplyPayload } from "../backend/llm-runner.mjs";
-import { createA2AEngine } from "../backend/engine.mjs";
+import { createA2AEngine, normalizeHarnessId, resolveHandoffCwd } from "../backend/engine.mjs";
 import { activate as activateBackend } from "../backend/index.mjs";
 
 async function startMockRelay({ secret = "test-secret" } = {}) {
@@ -525,6 +525,96 @@ test("Single-file bundled backend/index.mjs executes cleanly end-to-end", async 
     assert.equal(probed.ok, true);
     dispose();
   } finally {
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("Handoff resolves fallback cwd, normalizes claude-code, and avoids false handed_off on delegate failure", async () => {
+  const tempDir = await mkdtemp(join(tmpdir(), "ch-a2a-handoff-"));
+  const fakeChData = join(tempDir, "ch-data");
+  const wsOld = join(tempDir, "ws-old");
+  const wsNew = join(tempDir, "ws-new");
+  const { mkdir, writeFile } = await import("node:fs/promises");
+  await mkdir(join(fakeChData, "web"), { recursive: true });
+  await mkdir(wsOld, { recursive: true });
+  await mkdir(wsNew, { recursive: true });
+  await writeFile(
+    join(fakeChData, "web", "workspaces.json"),
+    JSON.stringify({
+      items: [
+        { path: wsOld, updatedAt: "2026-12-20T00:00:00.000Z" },
+        { path: join(tempDir, "deleted-dir"), updatedAt: "2026-12-22T00:00:00.000Z" },
+        { path: wsNew, updatedAt: "2026-12-21T08:00:00.000Z" },
+      ],
+    }),
+  );
+
+  assert.equal(normalizeHarnessId("claude"), "claude-code");
+  assert.equal(normalizeHarnessId("claude-code"), "claude-code");
+  assert.equal(await resolveHandoffCwd("", fakeChData), wsNew);
+  assert.equal(await resolveHandoffCwd(wsOld, fakeChData), wsOld);
+
+  let shouldFail = true;
+  const calls = [];
+  const engine = createA2AEngine({
+    dataDir: tempDir,
+    enableBackground: false,
+    delegateRunner: async (req) => {
+      calls.push(req);
+      if (shouldFail) {
+        throw new Error("simulated delegate failure");
+      }
+      return {
+        threadId: "thr-new-99999999",
+        deepLink: "codex://threads/thr-new-99999999",
+      };
+    },
+  });
+
+  try {
+    const inbound = buildEnvelope({
+      fromAddr: "gy@a2a.example",
+      toAddr: "ch-mac@a2a.example",
+      kind: "request",
+      forUser: "1+1在什么情况下不等于2",
+      expectReply: true,
+    });
+    await engine.handleInbound(inbound);
+
+    // 1. Failing delegate MUST NOT mark message as handed_off or log handoff activity
+    await assert.rejects(
+      () => engine.launchHandoffThread(inbound.id, "", { harness: "claude", cwd: "" }),
+      /simulated delegate failure/,
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].harness, "claude-code");
+    assert.ok(calls[0].cwd && calls[0].cwd.length > 0, "cwd fallback must always be non-empty");
+
+    let state = await engine.getState();
+    let msg = state.threads[0].messages[0];
+    assert.equal(msg.local_status, "received");
+    assert.equal(msg.handoff_thread, undefined);
+    assert.equal(state.activity_log.filter((a) => a.action === "handoff").length, 0);
+
+    // 2. Succeeding delegate commits handed_off + persists handoff_thread metadata
+    shouldFail = false;
+    const okRes = await engine.launchHandoffThread(inbound.id, "帮我想个幽默回答", {
+      harness: "claude",
+      cwd: "",
+    });
+    assert.equal(okRes.ok, true);
+    assert.equal(okRes.harness, "claude-code");
+    assert.ok(okRes.cwd && okRes.cwd.length > 0);
+    assert.equal(okRes.handoff_thread.thread_id, "thr-new-99999999");
+
+    state = await engine.getState();
+    msg = state.threads[0].messages[0];
+    assert.equal(msg.local_status, "handed_off");
+    assert.equal(msg.handoff_thread.thread_id, "thr-new-99999999");
+    assert.equal(msg.handoff_thread.deep_link, "codex://threads/thr-new-99999999");
+    assert.equal(state.activity_log.filter((a) => a.action === "handoff").length, 1);
+  } finally {
+    engine.dispose();
     await rm(tempDir, { recursive: true, force: true });
   }
 });

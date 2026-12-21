@@ -230,7 +230,7 @@ export async function activate(api) {
   const shared = {
     api,
     invoke,
-    canFillComposer: true,
+    canFillComposer: false,
     fillComposer: fillActiveComposer,
     openThread,
     getLocale: () => detectLocale(),

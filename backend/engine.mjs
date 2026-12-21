@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { access, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { access, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { constants as fsConstants } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -21,7 +21,14 @@ export const LOCAL_HARD_MAX_HOPS = 6;
 const MAX_STORED_MESSAGES = 500;
 const MAX_ACTIVITY_LOG = 300;
 const THREAD_AUTO_REPLY_COOLDOWN_MS = 5_000;
-const VALID_HARNESSES = new Set(["antigravity", "codex", "claude", "opencode"]);
+const VALID_HARNESSES = new Set(["antigravity", "codex", "claude-code", "opencode"]);
+
+export function normalizeHarnessId(raw, fallback = "antigravity") {
+  const val = String(raw || "").trim().toLowerCase();
+  if (val === "claude") return "claude-code";
+  if (VALID_HARNESSES.has(val)) return val;
+  return fallback;
+}
 
 const DEFAULT_SETTINGS = Object.freeze({
   relayUrl: "",
@@ -42,7 +49,7 @@ export function normalizeSettings(raw) {
   const src = raw && typeof raw === "object" ? raw : {};
   const syncRaw = String(src.syncIntervalSec ?? DEFAULT_SETTINGS.syncIntervalSec).trim();
   const syncIntervalSec = ["0", "10", "20", "45"].includes(syncRaw) ? syncRaw : "20";
-  const harnessRaw = String(src.handoffHarness || DEFAULT_SETTINGS.handoffHarness).trim().toLowerCase();
+  const handoffHarness = normalizeHarnessId(src.handoffHarness, DEFAULT_SETTINGS.handoffHarness);
   return {
     relayUrl: String(src.relayUrl || "").trim(),
     nodeId: String(src.nodeId || "").trim(),
@@ -55,7 +62,7 @@ export function normalizeSettings(raw) {
     localEndpointUrl: String(src.localEndpointUrl || "").trim().slice(0, 300),
     localEndpointModel: String(src.localEndpointModel || "").trim().slice(0, 120),
     localEndpointApiKey: String(src.localEndpointApiKey || "").trim().slice(0, 300),
-    handoffHarness: VALID_HARNESSES.has(harnessRaw) ? harnessRaw : "antigravity",
+    handoffHarness,
   };
 }
 
@@ -76,10 +83,72 @@ async function resolveCodexhostCli() {
   return findCliBinary("codexhost");
 }
 
+async function isExistingDirectory(dirPath) {
+  const clean = String(dirPath || "").trim();
+  if (!clean) return false;
+  try {
+    const info = await stat(clean);
+    return info.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveHandoffCwd(explicitCwd = "", codexhostDataDir = "") {
+  if (await isExistingDirectory(explicitCwd)) {
+    return String(explicitCwd).trim();
+  }
+
+  const baseDataDir =
+    String(codexhostDataDir || "").trim() ||
+    String(process.env.CODEXHOST_DATA_DIR || "").trim() ||
+    join(homedir(), ".codexhost");
+
+  try {
+    const raw = JSON.parse(await readFile(join(baseDataDir, "web", "workspaces.json"), "utf8"));
+    const items = Array.isArray(raw?.items) ? [...raw.items] : [];
+    items.sort((a, b) =>
+      String(b?.updatedAt || b?.createdAt || "").localeCompare(String(a?.updatedAt || a?.createdAt || "")),
+    );
+    for (const item of items) {
+      if (await isExistingDirectory(item?.path)) {
+        return String(item.path).trim();
+      }
+    }
+  } catch {
+    // workspaces.json missing or unreadable; fall through
+  }
+
+  const home = homedir();
+  if (await isExistingDirectory(home)) {
+    return home;
+  }
+  return process.cwd();
+}
+
+function extractCliErrorDetail(stderr, stdout) {
+  const raw = String(stderr || stdout || "").trim();
+  if (!raw) return "未知错误";
+  try {
+    const parsed = JSON.parse(raw);
+    const msg = parsed?.error?.message || parsed?.message || parsed?.detail;
+    if (typeof msg === "string" && msg.trim()) {
+      return msg.trim().slice(0, 260);
+    }
+  } catch {
+    // not JSON
+  }
+  return raw.slice(0, 260);
+}
+
 function runDelegateStart(cliBinary, args, stdinText, timeoutMs = 20_000) {
   return new Promise((resolvePromise, rejectPromise) => {
+    const childEnv = { ...process.env, PATH: buildSearchPath() };
+    delete childEnv.CODEXHOST_THREAD_ID;
+    delete childEnv.CODEXHOST_CALLER_THREAD_ID;
+
     const child = spawn(cliBinary, args, {
-      env: { ...process.env, PATH: buildSearchPath() },
+      env: childEnv,
       shell: false,
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],
@@ -915,8 +984,7 @@ export function createA2AEngine({
     return { ok: true, draft };
   }
 
-  async function prepareHandoff(msgId, instruction = "") {
-    await ensureReady();
+  function buildHandoffContext(msgId, instruction = "") {
     const cleanInst = String(instruction || "").trim();
     const target = messages.find((m) => m.id === msgId);
     if (!target) {
@@ -928,32 +996,7 @@ export function createA2AEngine({
     const hop = Number(env.hop || 1);
     const maxHops = Math.min(Number(env.max_hops || DEFAULT_MAX_HOPS), LOCAL_HARD_MAX_HOPS);
     const threadMsgs = messages.filter((m) => String(m.envelope?.thread_id || "") === tid);
-
-    for (const m of messages) {
-      if (String(m.envelope?.thread_id || "") === tid) {
-        m.read = true;
-      }
-    }
-    if (["received", "draft_ready", "policy_held"].includes(target.local_status)) {
-      target.local_status = "handed_off";
-    }
-    if (cleanInst) {
-      target.owner_note = `已转 CH 助理处理：${cleanInst.slice(0, 160)}`;
-    }
-
     const { forUser, forLlm } = extractAudiences(env);
-    recordActivity({
-      actor: "user",
-      action: "handoff",
-      peer: peerAddr,
-      threadId: tid,
-      msgId,
-      status: "handed_off",
-      forUser,
-      forLlm,
-      note: cleanInst || "已转交 CodexHost 会话处理",
-    });
-    await persistState();
 
     const priorLines = threadMsgs
       .slice(-6)
@@ -988,67 +1031,146 @@ export function createA2AEngine({
     parts.push("</EXTERNAL_PEER_MAIL>");
 
     return {
-      ok: true,
-      msg_id: msgId,
-      thread_id: tid,
-      peer: peerAddr,
+      target,
+      cleanInst,
+      tid,
+      peerAddr,
+      forUser,
+      forLlm,
       prompt: parts.join("\n"),
     };
   }
 
-  async function launchHandoffThread(msgId, instruction = "", { harness = "", cwd = "" } = {}) {
-    const prep = await prepareHandoff(msgId, instruction);
-    const cleanHarness = VALID_HARNESSES.has(String(harness || "").trim().toLowerCase())
-      ? String(harness).trim().toLowerCase()
-      : settings.handoffHarness;
-    const taskName = `外联来信 · ${normalizeNodeId(prep.peer) || prep.peer}`.slice(0, 100);
-
-    if (typeof delegateRunner === "function") {
-      const delegated = await delegateRunner({
-        harness: cleanHarness,
-        taskName,
-        cwd: String(cwd || "").trim(),
-        prompt: prep.prompt,
-      });
-      return { ok: true, ...prep, delegated };
+  async function commitHandoffState(ctx, { note = "", handoffThread = null } = {}) {
+    for (const m of messages) {
+      if (String(m.envelope?.thread_id || "") === ctx.tid) {
+        m.read = true;
+      }
+    }
+    if (["received", "draft_ready", "policy_held"].includes(ctx.target.local_status)) {
+      ctx.target.local_status = "handed_off";
+    }
+    if (handoffThread) {
+      ctx.target.handoff_thread = handoffThread;
+    }
+    const shortTid = handoffThread?.thread_id ? `${handoffThread.thread_id.slice(0, 8)}…` : "";
+    if (shortTid) {
+      ctx.target.owner_note = ctx.cleanInst
+        ? `已新建 ${handoffThread.harness} 会话 (${shortTid})：${ctx.cleanInst.slice(0, 140)}`
+        : `已新建 ${handoffThread.harness} 独立会话 (${shortTid}) 处理`;
+    } else if (ctx.cleanInst) {
+      ctx.target.owner_note = `已转 CH 助理处理：${ctx.cleanInst.slice(0, 160)}`;
     }
 
-    const cliBinary = await resolveCodexhostCli();
-    if (!cliBinary) {
-      throw new Error("未找到本机 codexhost CLI，无法直接新建委托会话（可改用「填入当前输入框」）");
-    }
+    recordActivity({
+      actor: "user",
+      action: "handoff",
+      peer: ctx.peerAddr,
+      threadId: ctx.tid,
+      msgId: ctx.target.id,
+      status: "handed_off",
+      forUser: ctx.forUser,
+      forLlm: ctx.forLlm,
+      note: note || ctx.cleanInst || "已转交 CodexHost 会话处理",
+    });
+    await persistState();
+  }
 
-    const args = [
-      "delegate",
-      "start",
-      "--harness",
-      cleanHarness,
-      "--task-file",
-      "-",
-      "--task-name",
-      taskName,
-      "--watch",
-      "false",
-      "--format",
-      "json",
-    ];
-    if (cwd && String(cwd).trim()) {
-      args.push("--cwd", String(cwd).trim());
-    }
-    const res = await runDelegateStart(cliBinary, args, prep.prompt);
-    if (res.code !== 0) {
-      throw new Error(`启动新会话失败（退出码 ${res.code}）：${(res.stderr || res.stdout).slice(0, 220)}`);
-    }
-    let parsed = null;
-    try {
-      parsed = JSON.parse(res.stdout.trim());
-    } catch {
-      parsed = { raw: res.stdout.trim().slice(0, 300) };
-    }
+  async function prepareHandoff(msgId, instruction = "") {
+    await ensureReady();
+    const ctx = buildHandoffContext(msgId, instruction);
+    await commitHandoffState(ctx, {
+      note: ctx.cleanInst || "已生成转交提示词（填入/复制）",
+    });
     return {
       ok: true,
-      ...prep,
-      delegated: parsed,
+      msg_id: msgId,
+      thread_id: ctx.tid,
+      peer: ctx.peerAddr,
+      prompt: ctx.prompt,
+    };
+  }
+
+  async function launchHandoffThread(msgId, instruction = "", { harness = "", cwd = "" } = {}) {
+    await ensureReady();
+    const ctx = buildHandoffContext(msgId, instruction);
+    const cleanHarness = normalizeHarnessId(harness, settings.handoffHarness);
+    const effectiveCwd = await resolveHandoffCwd(cwd);
+    const taskName = `外联来信 · ${normalizeNodeId(ctx.peerAddr) || ctx.peerAddr}`.slice(0, 100);
+
+    let delegated = null;
+    if (typeof delegateRunner === "function") {
+      delegated = await delegateRunner({
+        harness: cleanHarness,
+        taskName,
+        cwd: effectiveCwd,
+        prompt: ctx.prompt,
+      });
+    } else {
+      const cliBinary = await resolveCodexhostCli();
+      if (!cliBinary) {
+        throw new Error("未找到本机 codexhost CLI，无法直接新建委托会话（可改用「复制转交内容」）");
+      }
+
+      const args = [
+        "delegate",
+        "start",
+        "--harness",
+        cleanHarness,
+        "--cwd",
+        effectiveCwd,
+        "--task-file",
+        "-",
+        "--task-name",
+        taskName,
+        "--watch",
+        "false",
+        "--format",
+        "json",
+      ];
+      const res = await runDelegateStart(cliBinary, args, ctx.prompt);
+      if (res.code !== 0) {
+        const detail = extractCliErrorDetail(res.stderr, res.stdout);
+        throw new Error(`启动新会话失败（退出码 ${res.code}）：${detail}`);
+      }
+      try {
+        delegated = JSON.parse(res.stdout.trim());
+      } catch {
+        delegated = { raw: res.stdout.trim().slice(0, 300) };
+      }
+    }
+
+    const delegatedThreadId = String(delegated?.threadId || delegated?.thread?.id || "").trim();
+    const deepLink = String(
+      delegated?.deepLink || (delegatedThreadId ? `codex://threads/${delegatedThreadId}` : ""),
+    ).trim();
+    const handoffThread = delegatedThreadId
+      ? {
+          thread_id: delegatedThreadId,
+          deep_link: deepLink,
+          harness: cleanHarness,
+          cwd: effectiveCwd,
+          created_at: utcNowIso(),
+        }
+      : null;
+
+    await commitHandoffState(ctx, {
+      note: delegatedThreadId
+        ? `已新建 ${cleanHarness} 独立会话 (${delegatedThreadId.slice(0, 8)}…) · ${ctx.cleanInst || effectiveCwd}`
+        : ctx.cleanInst || `已新建 ${cleanHarness} 独立会话`,
+      handoffThread,
+    });
+
+    return {
+      ok: true,
+      msg_id: msgId,
+      thread_id: ctx.tid,
+      peer: ctx.peerAddr,
+      prompt: ctx.prompt,
+      cwd: effectiveCwd,
+      harness: cleanHarness,
+      handoff_thread: handoffThread,
+      delegated,
     };
   }
 

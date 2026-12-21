@@ -76,6 +76,7 @@
 }
 
 .cx-a2a-shell {
+  position: relative;
   width: 100%;
   max-width: 1280px;
   margin: 0 auto;
@@ -900,6 +901,17 @@
   flex-wrap: wrap;
 }
 
+.cx-a2a-handoff-error {
+  padding: 7px 10px;
+  border-radius: calc(var(--a2a-radius) - 3px);
+  background: var(--a2a-danger-soft);
+  border: 1px solid var(--a2a-danger-border);
+  color: var(--a2a-danger);
+  font-size: 12px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
 /* Sticky bottom reply composer */
 .cx-a2a-reply-form {
   display: flex;
@@ -1002,13 +1014,14 @@
 }
 
 .cx-a2a-toast-host {
-  position: fixed;
+  position: absolute;
   left: 50%;
   bottom: 18px;
   transform: translateX(-50%);
   z-index: 50;
   pointer-events: none;
   padding: 0 16px;
+  max-width: calc(100% - 24px);
 }
 
 .cx-a2a-toast {
