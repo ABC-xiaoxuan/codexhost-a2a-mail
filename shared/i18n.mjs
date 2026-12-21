@@ -1,6 +1,6 @@
 export const PANEL_TITLE = {
-  en: "A2A Mail (SAP/1)",
-  "zh-CN": "外联信箱 (SAP/1)",
+  en: "A2A Mail",
+  "zh-CN": "外联信箱",
 };
 
 export const RIGHT_TAB_TITLE = {

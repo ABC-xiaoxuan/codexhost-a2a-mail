@@ -1951,7 +1951,7 @@ export function renderMainPanel(container, signal, shared) {
     const header = el("div", { class: "cx-a2a-header" }, [
       el("div", { class: "cx-a2a-title-wrap" }, [
         el("span", { class: "cx-a2a-brand-icon" }, [createIcon("mail", 15)]),
-        el("h2", { text: isZh ? "外联信箱 (SAP/1)" : "A2A Mail (SAP/1)" }),
+        el("h2", { text: isZh ? "外联信箱" : "A2A Mail" }),
         state?.self_node
           ? el("span", { class: "cx-a2a-chip cx-a2a-mono", text: `${isZh ? "本机" : "Node"}: ${state.self_node}` })
           : null,

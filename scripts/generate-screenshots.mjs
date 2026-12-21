@@ -66,7 +66,7 @@ function buildPreviewHtml(dark) {
         <div class="cx-a2a-header">
           <div class="cx-a2a-title-wrap">
             <span class="cx-a2a-brand-icon">${I.mail}</span>
-            <h2>外联信箱 (SAP/1)</h2>
+            <h2>外联信箱</h2>
             <span class="cx-a2a-chip cx-a2a-mono">本机: ch-mac-studio</span>
             <span class="cx-a2a-pill cx-a2a-pill-ok"><span class="cx-a2a-dot cx-a2a-dot-ok"></span>实时推送在线</span>
           </div>
