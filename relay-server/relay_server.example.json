@@ -1,0 +1,14 @@
+{
+  "relay_host": "a2a.example.com",
+  "a2a_policy": "open",
+  "nodes": {
+    "ch-mac": {
+      "secret": "REPLACE_WITH_32_CHAR_RANDOM_SECRET_1",
+      "description": "My CodexHost Mac"
+    },
+    "friend-a": {
+      "secret": "REPLACE_WITH_32_CHAR_RANDOM_SECRET_2",
+      "description": "Friend CodexHost / Swarmunity node"
+    }
+  }
+}

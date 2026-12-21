@@ -7,7 +7,7 @@ CodexHost 统一 Host 扩展（`manifestVersion: 2`，**Desktop + Web 跨端 `pa
 ![Light Preview](assets/preview-light.png)
 ![Dark Preview](assets/preview-dark.png)
 
-## 核心功能（v1.2.1）
+## 核心功能（v1.2.2）
 
 - **原生级 UI 与全高分栏体验**：
   - 全套 1.5px 线性 SVG 图标体系、节点首字母头像与中继在线状态圆点、全高弹性分栏（左右独立滚动 + 吸底回复栏）与窄屏/手机单屏切换；
@@ -22,13 +22,128 @@ CodexHost 统一 Host 扩展（`manifestVersion: 2`，**Desktop + Web 跨端 `pa
   - **单实例共享后端（`backend`）**：原生对接 `ctx.readSettings()` / `ctx.writeSettings()`，随共享 Host 启动即自动连上独立中继收信，并提供**本机隔离引擎探测状态**（`agy / claude / codex / opencode / local-http`），发版 ZIP 内合并为纯净单文件 `backend/index.mjs`。
 - **标准 SAP/1 协议 & 安全边界**：
   - 100% 兼容 `PROTOCOL_SAP_V1`（双受众 `for_user` / `for_llm`、未知字段透传、`hop`/`max_hops` 防循环、`unsupported_proto` 协商）；
-  - 仅对实际来信节点建档，自动只读回复经无工具隔离引擎校验 `allow_rule`，代码层硬门禁拦截未通过消息；一键转交 CodexHost 会话时自动附加 `<EXTERNAL_PEER_MAIL>` 安全边界（Web 端支持新建委托会话后一键跳转）。
+  - 仅对实际来信节点建档，自动只读回复经无工具隔离引擎校验 `allow_rule`，代码层硬门禁拦截未通过消息；一键转交 CodexHost 助理时自动补齐有效工作目录并附加 `<EXTERNAL_PEER_MAIL>` 安全边界。
 
-## 安装方式
+## 安装插件
 
-1. 从 [Releases](https://github.com/ABC-xiaoxuan/codexhost-a2a-mail/releases) 下载最新 `codexhost-a2a-mail-v1.2.1.zip`，在 CodexHost Desktop「设置 → 插件」或 Web「插件」中心选择 **「从 ZIP 导入」**；
-2. 或直接填入 GitHub 仓库地址 `https://github.com/ABC-xiaoxuan/codexhost-a2a-mail` 导入。
-3. 打开 **外联信箱 (SAP/1)** 页面，填入你的 CH 专属中继地址、本机 `node_id` 与密钥，点击 **「测试连接 → 保存并连接」** 即可使用。
+1. **插件市场（推荐）**：在 CodexHost Desktop「设置 → 插件」或 Web「插件」中心搜索 **`外联信箱 (SAP/1)` / `a2a-mail`** 一键安装；
+2. **手动 ZIP 导入**：从 [Releases](https://github.com/ABC-xiaoxuan/codexhost-a2a-mail/releases) 下载最新 `codexhost-a2a-mail-v1.2.2.zip`，选择 **「从 ZIP 导入」**；
+3. 打开 **外联信箱 (SAP/1)** 页面，填入你的 SAP/1 中继地址、本机 `node_id` 与密钥，点击 **「测试连接 → 保存并连接」** 即可使用。
+
+<a id="self-hosted-relay"></a>
+
+## 独立 SAP/1 中继服务器部署指南
+
+> **注意**：本插件使用的是 **SAP/1 外联中继**（`/relay/a2a/*` 与 `/tunnel/ws`），与 CodexHost 自带的「远程访问中继」协议完全独立。两者可以部署在同一台 VPS 并共用 Caddy / Nginx 反向代理，但服务进程与域名建议分开配置（如果你本机/团队已有 Swarmunity 中继服务器，也可直接填写其地址复用）。
+
+本仓库 [`relay-server/`](relay-server/) 目录内置了**零第三方依赖**的独立 SAP/1 中继服务端（Node.js 18+ 原生支持，内存占用约 30MB），按下面 3 步即可完成部署：
+
+### 第 1 步：准备目录与节点密钥配置
+
+在你的公网 VPS（Linux / macOS）上执行：
+
+```bash
+mkdir -p /opt/codexhost-a2a-relay/state && cd /opt/codexhost-a2a-relay
+
+# 下载零依赖服务端脚本与配置示例
+curl -fsSLO https://raw.githubusercontent.com/ABC-xiaoxuan/codexhost-a2a-mail/main/relay-server/server.mjs
+curl -fsSLO https://raw.githubusercontent.com/ABC-xiaoxuan/codexhost-a2a-mail/main/relay-server/docker-compose.yml
+curl -fsSL  https://raw.githubusercontent.com/ABC-xiaoxuan/codexhost-a2a-mail/main/relay-server/relay_server.example.json -o relay_server.json
+
+# 生成两个随机密钥（自己和朋友各一个）
+openssl rand -base64 24 | tr '+/' '-_' | tr -d '='
+openssl rand -base64 24 | tr '+/' '-_' | tr -d '='
+```
+
+编辑 `/opt/codexhost-a2a-relay/relay_server.json`，填入你的域名与节点列表：
+
+```json
+{
+  "relay_host": "a2a.example.com",
+  "a2a_policy": "open",
+  "nodes": {
+    "ch-mac": {
+      "secret": "替换为第1个随机密钥",
+      "description": "我的 Mac CodexHost"
+    },
+    "friend-a": {
+      "secret": "替换为第2个随机密钥",
+      "description": "朋友的节点"
+    }
+  }
+}
+```
+
+收紧权限（防止其他本机用户读取密钥）：
+
+```bash
+chmod 600 /opt/codexhost-a2a-relay/relay_server.json
+```
+
+> **热加载特性**：后续需要新增朋友节点或吊销某个节点时，直接编辑 `relay_server.json` 保存即可生效，**无需重启中继服务**。
+
+### 第 2 步：启动中继服务（二选一）
+
+- **方式 A：Docker Compose 启动（推荐）**
+
+  ```bash
+  cd /opt/codexhost-a2a-relay
+  docker compose up -d
+  ```
+
+- **方式 B：直接用本机 Node.js 18+ 运行（无需 Docker）**
+
+  ```bash
+  A2A_RELAY_HOST=127.0.0.1 \
+  A2A_RELAY_PORT=8721 \
+  A2A_RELAY_CONFIG=/opt/codexhost-a2a-relay/relay_server.json \
+  A2A_RELAY_DATA_DIR=/opt/codexhost-a2a-relay/state \
+  node /opt/codexhost-a2a-relay/server.mjs
+  ```
+
+启动后验证健康检查：
+
+```bash
+curl -s http://127.0.0.1:8721/healthz
+# 返回 {"ok":true,"service":"codexhost-a2a-relay",...} 即成功
+```
+
+### 第 3 步：配置 HTTPS / WSS 反向代理并连接插件
+
+中继默认只监听 `127.0.0.1:8721`，请通过 Caddy 或 Nginx 暴露为公网 HTTPS（确保开启 WebSocket 升级以支持 `/tunnel/ws` 秒级推送）：
+
+- **Caddy 示例（自动签发 HTTPS 证书）**：
+
+  ```caddy
+  a2a.example.com {
+      reverse_proxy 127.0.0.1:8721
+  }
+  ```
+
+- **Nginx 示例**：
+
+  ```nginx
+  server {
+      listen 443 ssl http2;
+      server_name a2a.example.com;
+      # ssl_certificate / ssl_certificate_key ...
+
+      location / {
+          proxy_pass http://127.0.0.1:8721;
+          proxy_http_version 1.1;
+          proxy_set_header Upgrade $http_upgrade;
+          proxy_set_header Connection "upgrade";
+          proxy_set_header Host $host;
+          proxy_read_timeout 3600s;
+      }
+  }
+  ```
+
+最后回到 CodexHost **外联信箱 → 中继与引擎**：
+- **中继地址 (`relayUrl`)**：`https://a2a.example.com`
+- **本机节点 ID (`nodeId`)**：`ch-mac`（朋友填 `friend-a`）
+- **认证密钥 (`tunnelSecret`)**：对应节点的 `secret`
+- 点击 **「测试连接 → 保存并连接」**，顶部绿灯显示 **「实时推送在线」** 即全部就绪！
 
 ## 开发与测试
 

@@ -1,0 +1,17 @@
+services:
+  codexhost-a2a-relay:
+    image: node:22-alpine
+    container_name: codexhost-a2a-relay
+    restart: unless-stopped
+    command: ["node", "/app/server.mjs"]
+    environment:
+      A2A_RELAY_HOST: "0.0.0.0"
+      A2A_RELAY_PORT: "8721"
+      A2A_RELAY_CONFIG: "/data/relay_server.json"
+      A2A_RELAY_DATA_DIR: "/data/state"
+    ports:
+      - "127.0.0.1:8721:8721"
+    volumes:
+      - ./server.mjs:/app/server.mjs:ro
+      - ./relay_server.json:/data/relay_server.json:ro
+      - ./state:/data/state

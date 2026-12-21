@@ -5,14 +5,14 @@
     "en": "A2A Mail (SAP/1)",
     "zh-CN": "外联信箱 (SAP/1)"
   },
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": {
     "en": "SAP/1 assistant-to-assistant mail hub for CodexHost — cross-node messaging over your relay, dual-audience review, per-contact allow-rule auto-reply, and 1-click handoff to CodexHost agents.",
     "zh-CN": "CodexHost 原生 SAP/1 助理间外联信箱：接入独立中继实现跨节点收发信、双受众防注入审查、按联系人放行标准自动只读回复，以及一键转交 CH 会话处理。"
   },
   "details": {
-    "en": "Brings Swarmunity's SAP/1 Assistant-to-Assistant (A2A) Mail model natively into CodexHost Desktop and Web with a full cross-platform page and a compact Web right-sidebar tab. Connect to your dedicated SAP/1 relay server via HTTP sync and optional WebSocket push, exchange dual-audience envelopes (for_user + for_llm) with other CodexHost or Swarmunity nodes, inspect raw for_llm instructions safely, configure per-contact policies (manual review / auto read-only reply with custom allow rules / blocked), audit every action in the activity log, and hand off incoming messages directly into your active CodexHost composer or a new delegated agent thread.",
-    "zh-CN": "将 Swarmunity 的 SAP/1 助理间通信（外联）模型完整引入 CodexHost，提供全功能主面板与右侧栏快捷信箱。支持接入独立 SAP/1 中继服务器（HTTP 同步 + 可选 WebSocket 实时推送），与同中继的其他 CodexHost 或 Swarmunity 节点互通收发信；支持双受众正文（给用户看 for_user + 给助理看 for_llm）透明审查防注入；支持逐联系人策略（先审后发 / 自动只读回复 + 自定义放行标准 / 拉黑拒收）与防死循环保护；所有动作永久留档，并可一键将外联来信填入当前会话或新建独立 CH 委托会话处理。"
+    "en": "Brings Swarmunity's SAP/1 Assistant-to-Assistant (A2A) Mail model natively into CodexHost Desktop and Web with a full cross-platform page and a compact Web right-sidebar tab. Features dual-audience envelopes (for_user + for_llm) with prompt-injection review, per-contact policies (manual review / isolated allow-rule auto-reply / blocked), full activity logs, and 1-click handoff to CodexHost threads.\n\nRelay Server Setup (required, separate from CodexHost remote-access relay):\n1. Self-host the zero-dependency Node.js 18+ / Docker SAP/1 relay included in this repo's `relay-server/` folder (or connect to an existing Swarmunity SAP/1 relay).\n2. Configure `relay_server.json` with each node's `node_id` and random secret (`chmod 600`), then expose `127.0.0.1:8721` over HTTPS/WSS via Caddy or Nginx.\n3. Open A2A Mail, enter your Relay URL, Node ID, and Secret, then click Test & Save. Full deployment guide: https://github.com/ABC-xiaoxuan/codexhost-a2a-mail#self-hosted-relay",
+    "zh-CN": "将 Swarmunity 的 SAP/1 助理间外联通信模型原生引入 CodexHost（Desktop 独立页 + Web 主面板与右侧栏）。支持双受众正文（for_user / for_llm）透明防注入审查、逐联系人放行标准与隔离只读自动回复、完整处理留档，以及一键转交 CodexHost 助理新建会话。\n\n【中继服务器安装说明（需单独部署，与 CodexHost 远程访问中继独立）】\n1. 在你的 VPS 上拉取本仓库 `relay-server/` 目录（零第三方依赖，支持 Docker Compose 或 Node.js 18+ 直接运行；若已有 Swarmunity SAP/1 中继也可直接复用）；\n2. 复制 `relay_server.example.json` 为 `relay_server.json`（`chmod 600`），为自己和朋友各生成一个随机密钥（修改后自动热加载，无需重启）；\n3. 用 Caddy / Nginx 将 `127.0.0.1:8721` 反代为 HTTPS（支持 `/tunnel/ws`），回到插件填入中继地址、节点 ID 与密钥并点击「保存并连接」即可。完整图文与反代模板见仓库 README：https://github.com/ABC-xiaoxuan/codexhost-a2a-mail#self-hosted-relay"
   },
   "author": "ABC-xiaoxuan",
   "repository": "https://github.com/ABC-xiaoxuan/codexhost-a2a-mail",

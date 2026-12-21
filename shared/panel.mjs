@@ -113,6 +113,7 @@ export function renderMainPanel(container, signal, shared) {
   let handingOff = false;
   let updatingContact = "";
   let setupExpanded = false;
+  let deployGuideExpanded = false;
   let savingSetup = false;
   let confirmDeleteThreadId = "";
   let confirmDeleteTimer = null;
@@ -849,6 +850,123 @@ export function renderMainPanel(container, signal, shared) {
           onClick: () => void loadEngines(),
         }, [createIcon("refresh", 12), el("span", { text: isZh ? "重新探测" : "Re-probe" })]),
       ]),
+      renderRelayDeployGuide(isZh),
+    ]);
+  }
+
+  function renderRelayDeployGuide(isZh) {
+    const setupCmd = [
+      "mkdir -p /opt/codexhost-a2a-relay/state && cd /opt/codexhost-a2a-relay",
+      "curl -fsSLO https://raw.githubusercontent.com/ABC-xiaoxuan/codexhost-a2a-mail/main/relay-server/server.mjs",
+      "curl -fsSLO https://raw.githubusercontent.com/ABC-xiaoxuan/codexhost-a2a-mail/main/relay-server/docker-compose.yml",
+      "curl -fsSL  https://raw.githubusercontent.com/ABC-xiaoxuan/codexhost-a2a-mail/main/relay-server/relay_server.example.json -o relay_server.json",
+      "chmod 600 relay_server.json && docker compose up -d",
+    ].join("\n");
+
+    const sampleConfig = JSON.stringify(
+      {
+        relay_host: "a2a.example.com",
+        a2a_policy: "open",
+        nodes: {
+          "ch-mac": { secret: "REPLACE_WITH_RANDOM_SECRET_1", description: "My CodexHost" },
+          "friend-a": { secret: "REPLACE_WITH_RANDOM_SECRET_2", description: "Friend Node" },
+        },
+      },
+      null,
+      2,
+    );
+
+    const caddySnippet = "a2a.example.com {\n  reverse_proxy 127.0.0.1:8721\n}";
+
+    return el("div", { class: "cx-a2a-guide-wrap" }, [
+      el("div", { class: "cx-a2a-guide-bar" }, [
+        el("button", {
+          type: "button",
+          class: "cx-a2a-guide-toggle",
+          onClick: () => {
+            deployGuideExpanded = !deployGuideExpanded;
+            render(true);
+          },
+        }, [
+          createIcon(deployGuideExpanded ? "chevronDown" : "chevronRight", 13),
+          createIcon("book", 13),
+          el("span", {
+            text: isZh
+              ? "没有中继服务器？查看 3 步独立 SAP/1 中继部署说明"
+              : "Need a relay server? View 3-step self-hosted SAP/1 relay guide",
+          }),
+        ]),
+        el("a", {
+          class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs cx-a2a-link-btn",
+          href: "https://github.com/ABC-xiaoxuan/codexhost-a2a-mail#self-hosted-relay",
+          target: "_blank",
+          rel: "noopener noreferrer",
+        }, [
+          createIcon("external", 12),
+          el("span", { text: isZh ? "完整文档" : "Full Guide" }),
+        ]),
+      ]),
+      deployGuideExpanded
+        ? el("div", { class: "cx-a2a-guide-body" }, [
+            el("p", {
+              class: "cx-a2a-muted-sm",
+              text: isZh
+                ? "说明：外联信箱使用独立的 SAP/1 中继（与 CodexHost 自带的远程访问中继彼此独立，可部署在同一台 VPS 的不同域名/路径；若已有 Swarmunity 中继也可直接填入复用）。服务端零第三方依赖，支持 Docker 或 Node.js 18+。"
+                : "Note: A2A Mail uses a dedicated SAP/1 relay (separate from CodexHost's built-in remote-access relay; compatible with Swarmunity relays). Zero npm dependencies, runs on Docker or Node.js 18+.",
+            }),
+            el("div", { class: "cx-a2a-guide-step" }, [
+              el("div", { class: "cx-a2a-guide-step-head" }, [
+                el("strong", { text: isZh ? "1. 在 VPS 下载服务端并启动（Docker Compose / Node 18+）" : "1. Download & launch on your VPS (Docker / Node 18+)" }),
+                el("button", {
+                  type: "button",
+                  class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
+                  onClick: () => {
+                    void copyTextFallback(setupCmd).then((ok) => {
+                      if (ok) showToast(isZh ? "已复制部署命令" : "Copied deploy commands", "ok");
+                    });
+                  },
+                }, [createIcon("copy", 11), el("span", { text: isZh ? "复制命令" : "Copy" })]),
+              ]),
+              el("pre", { class: "cx-a2a-guide-pre", text: setupCmd }),
+            ]),
+            el("div", { class: "cx-a2a-guide-step" }, [
+              el("div", { class: "cx-a2a-guide-step-head" }, [
+                el("strong", { text: isZh ? "2. 编辑 relay_server.json 配置本机与朋友节点（保存即热加载，无需重启）" : "2. Edit relay_server.json with node secrets (auto hot-reloads)" }),
+                el("button", {
+                  type: "button",
+                  class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
+                  onClick: () => {
+                    void copyTextFallback(sampleConfig).then((ok) => {
+                      if (ok) showToast(isZh ? "已复制 relay_server.json 模板" : "Copied relay_server.json template", "ok");
+                    });
+                  },
+                }, [createIcon("copy", 11), el("span", { text: isZh ? "复制模板" : "Copy JSON" })]),
+              ]),
+              el("pre", { class: "cx-a2a-guide-pre", text: sampleConfig }),
+            ]),
+            el("div", { class: "cx-a2a-guide-step" }, [
+              el("div", { class: "cx-a2a-guide-step-head" }, [
+                el("strong", { text: isZh ? "3. 配置 HTTPS / WSS 反向代理（Caddy 示例，Nginx 见完整文档）" : "3. Expose 127.0.0.1:8721 over HTTPS/WSS (Caddy example)" }),
+                el("button", {
+                  type: "button",
+                  class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
+                  onClick: () => {
+                    void copyTextFallback(caddySnippet).then((ok) => {
+                      if (ok) showToast(isZh ? "已复制 Caddy 配置" : "Copied Caddy snippet", "ok");
+                    });
+                  },
+                }, [createIcon("copy", 11), el("span", { text: isZh ? "复制 Caddy" : "Copy" })]),
+              ]),
+              el("pre", { class: "cx-a2a-guide-pre", text: caddySnippet }),
+              el("div", {
+                class: "cx-a2a-muted-sm",
+                text: isZh
+                  ? "完成后在上方填入 https://a2a.example.com、节点 ID（如 ch-mac）与对应密钥，点击「测试连接 → 保存并连接」即可。"
+                  : "Then enter https://a2a.example.com, your node ID, and its secret above, and click Test -> Save & Connect.",
+              }),
+            ]),
+          ])
+        : null,
     ]);
   }
 
@@ -1792,6 +1910,7 @@ export function renderMainPanel(container, signal, shared) {
       handingOff,
       updatingContact,
       setupExpanded,
+      deployGuideExpanded,
       savingSetup,
       confirmDeleteThreadId,
       expandedLlm: [...expandedLlmIds].join(","),
