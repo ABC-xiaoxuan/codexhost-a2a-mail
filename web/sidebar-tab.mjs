@@ -39,7 +39,9 @@ export function renderSidebarTab(container, context, shared) {
   let sending = false;
   let drafting = false;
   let handingOff = false;
+  let syncingHandoff = false;
   let quickReplyText = "";
+  let quickReplyDraftKey = "";
   let composeTo = "";
   let composeText = "";
   let composeKind = "request";
@@ -118,6 +120,32 @@ export function renderSidebarTab(container, context, shared) {
       flash(err instanceof Error ? err.message : String(err), "error");
     } finally {
       drafting = false;
+      render(true);
+    }
+  }
+
+  async function handleQuickPullHandoff(msgId) {
+    if (syncingHandoff || !msgId) return;
+    syncingHandoff = true;
+    render(true);
+    try {
+      const res = await shared.invoke("syncHandoffResult", { msgId });
+      await shared.refreshState();
+      if (res?.draft?.for_user) {
+        quickReplyText = res.draft.for_user;
+        quickReplyDraftKey = `${msgId}:${res.draft.generated_at || ""}`;
+        flash(isZh ? "已拉取助理回复填入下方" : "Loaded agent reply below", "ok");
+      } else if (res?.state === "auto_sent") {
+        flash(isZh ? "助理已自动回信" : "Agent auto-replied", "ok");
+      } else if (res?.state === "running") {
+        flash(isZh ? "助理仍在处理中…" : "Agent still running…", "info");
+      } else if (res?.state === "waiting_input") {
+        flash(isZh ? "助理等你回答问题" : "Agent waiting for input", "warn");
+      }
+    } catch (err) {
+      flash(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      syncingHandoff = false;
       render(true);
     }
   }
@@ -255,6 +283,7 @@ export function renderSidebarTab(container, context, shared) {
       sending,
       drafting,
       handingOff,
+      syncingHandoff,
       showLlm,
       feedbackText,
       composeKind,
@@ -434,6 +463,11 @@ export function renderSidebarTab(container, context, shared) {
         void shared.invoke("markThreadRead", { threadId: selected.thread_id }).then(() => shared.refreshState());
       }
       const lastIn = [...(selected.messages || [])].reverse().find((m) => m.direction === "in") || null;
+      const draftKey = lastIn?.draft ? `${lastIn.id}:${lastIn.draft.generated_at || ""}` : "";
+      if (lastIn?.draft?.for_user && quickReplyDraftKey !== draftKey && !quickReplyText.trim()) {
+        quickReplyText = lastIn.draft.for_user;
+        quickReplyDraftKey = draftKey;
+      }
       const recentMsgs = (selected.messages || []).slice(-6);
 
       root.replaceChildren(
@@ -504,6 +538,14 @@ export function renderSidebarTab(container, context, shared) {
                   disabled: drafting,
                   onClick: () => handleQuickDraft(lastIn.id),
                 }, [createIcon("sparkle", 12), el("span", { text: drafting ? "…" : isZh ? "拟稿" : "Draft" })]),
+                lastIn.handoff_thread?.thread_id
+                  ? el("button", {
+                      type: "button",
+                      class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
+                      disabled: syncingHandoff,
+                      onClick: () => handleQuickPullHandoff(lastIn.id),
+                    }, [createIcon("refresh", 12), el("span", { text: syncingHandoff ? "…" : isZh ? "拉取答案" : "Pull" })])
+                  : null,
               ])
             : null,
           el(

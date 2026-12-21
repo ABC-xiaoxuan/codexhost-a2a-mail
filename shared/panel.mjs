@@ -109,8 +109,10 @@ export function renderMainPanel(container, signal, shared) {
   let handoffMsgId = "";
   let handoffInstruction = "";
   let handoffHarness = "";
+  let handoffAutoSend = false;
   let handoffError = "";
   let handingOff = false;
+  let syncingHandoffMsgId = "";
   let updatingContact = "";
   let setupExpanded = false;
   let deployGuideExpanded = false;
@@ -422,7 +424,9 @@ export function renderMainPanel(container, signal, shared) {
         forUser: "",
         forLlm: "",
         expectReply: false,
-        initializedFromDraftId: lastInMsg?.id || "",
+        initializedFromDraftKey: lastInMsg?.draft
+          ? `${lastInMsg.id}:${lastInMsg.draft.generated_at || ""}`
+          : lastInMsg?.id || "",
       });
       expandedReplyLlmThreads.delete(thread.thread_id);
       await shared.refreshState();
@@ -456,7 +460,7 @@ export function renderMainPanel(container, signal, shared) {
           forUser: res.draft.for_user || "",
           forLlm: res.draft.for_llm || "",
           expectReply: Boolean(res.draft.expect_reply),
-          initializedFromDraftId: msgId,
+          initializedFromDraftKey: `${msgId}:${res.draft.generated_at || ""}`,
         });
         if (res.draft.for_llm && res.draft.for_llm !== res.draft.for_user) {
           expandedReplyLlmThreads.add(threadId);
@@ -487,7 +491,7 @@ export function renderMainPanel(container, signal, shared) {
       forUser: msg.draft.for_user || "",
       forLlm: msg.draft.for_llm || "",
       expectReply: Boolean(msg.draft.expect_reply),
-      initializedFromDraftId: msg.id,
+      initializedFromDraftKey: `${msg.id}:${msg.draft.generated_at || ""}`,
     });
     if (msg.draft.for_llm && msg.draft.for_llm !== msg.draft.for_user) {
       expandedReplyLlmThreads.add(thread.thread_id);
@@ -544,14 +548,17 @@ export function renderMainPanel(container, signal, shared) {
     try {
       const rawHarness = handoffHarness || shared.getState()?.handoff_harness || "antigravity";
       const normalizedHarness = rawHarness === "claude" ? "claude-code" : rawHarness;
+      const autoSend = Boolean(handoffAutoSend);
       const res = await shared.invoke("launchHandoffThread", {
         msgId,
         instruction: handoffInstruction.trim(),
         harness: normalizedHarness,
         cwd: shared.getActiveCwd?.() || "",
+        autoSend,
       });
       handoffMsgId = "";
       handoffInstruction = "";
+      handoffAutoSend = false;
       handoffError = "";
       await shared.refreshState();
       const tid = String(
@@ -561,18 +568,15 @@ export function renderMainPanel(container, signal, shared) {
         res?.handoff_thread?.deep_link || res?.delegated?.deepLink || (tid ? `codex://threads/${tid}` : ""),
       ).trim();
       const canOpen = Boolean(tid && typeof shared.openThread === "function");
-      if (canOpen) {
-        shared.openThread(tid);
-      }
       showToast(
         tid
           ? isZh
-            ? canOpen
-              ? `已新建独立 CH 会话（${tid.slice(0, 8)}…）并自动打开`
-              : `已新建独立 CH 会话（${tid.slice(0, 8)}…），请在左侧会话列表查看`
-            : canOpen
-              ? `Started & opened thread (${tid.slice(0, 8)}…)`
-              : `Started delegated thread (${tid.slice(0, 8)}…)`
+            ? autoSend
+              ? `已新建 CH 会话（${tid.slice(0, 8)}…），答完后将自动发回给对方`
+              : `已新建 CH 会话（${tid.slice(0, 8)}…），答完后会自动回填下方回复框`
+            : autoSend
+              ? `Started thread (${tid.slice(0, 8)}…) — will auto-send when ready`
+              : `Started thread (${tid.slice(0, 8)}…) — will auto-fill draft when ready`
           : isZh
             ? "已新建独立 CH 会话处理此封外联来信"
             : "Started delegated CodexHost thread",
@@ -599,6 +603,99 @@ export function renderMainPanel(container, signal, shared) {
       showToast(msg, "error");
     } finally {
       handingOff = false;
+      render(true);
+    }
+  }
+
+  async function handleSyncHandoffResult(msgId, thread) {
+    const isZh = locale === "zh";
+    if (syncingHandoffMsgId) return;
+    syncingHandoffMsgId = msgId;
+    render(true);
+    try {
+      const res = await shared.invoke("syncHandoffResult", { msgId });
+      await shared.refreshState();
+      if (res?.draft && thread) {
+        replyDrafts.set(thread.thread_id, {
+          forUser: res.draft.for_user || "",
+          forLlm: res.draft.for_llm || "",
+          expectReply: Boolean(res.draft.expect_reply),
+          initializedFromDraftKey: `${msgId}:${res.draft.generated_at || ""}`,
+        });
+        if (res.draft.for_llm && res.draft.for_llm !== res.draft.for_user) {
+          expandedReplyLlmThreads.add(thread.thread_id);
+        }
+        showToast(
+          res.auto_send_error
+            ? isZh
+              ? `自动发回失败，已将回答填入下方回复框：${res.auto_send_error}`
+              : `Auto-send failed; draft loaded below: ${res.auto_send_error}`
+            : isZh
+              ? "已拉取 CH 助理回答并自动填入下方回复框"
+              : "Loaded CH agent reply into reply box",
+          res.auto_send_error ? "warn" : "ok",
+        );
+      } else if (res?.state === "auto_sent") {
+        showToast(isZh ? "CH 助理已完成并自动回信给对方" : "CH agent finished and auto-replied", "ok");
+      } else if (res?.state === "waiting_input") {
+        showToast(isZh ? "CH 助理正在等你回答问题，请打开会话确认" : "Agent is waiting for your input", "warn");
+      } else if (res?.state === "running") {
+        showToast(isZh ? "CH 助理仍在处理中，完成后会自动同步" : "Agent still running — will sync automatically", "info");
+      } else if (res?.state === "failed") {
+        showToast(res?.handoff_thread?.error || (isZh ? "助理会话未完成" : "Agent thread did not complete"), "error");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      syncingHandoffMsgId = "";
+      render(true);
+    }
+  }
+
+  async function handleQuickSendDraft(thread, msg) {
+    const isZh = locale === "zh";
+    if (!thread || !msg?.draft || sending) return;
+    const forUser = String(msg.draft.for_user || "").trim();
+    const forLlm = String(msg.draft.for_llm || "").trim();
+    if (!forUser && !forLlm) {
+      showToast(isZh ? "草稿正文为空，请先编辑后发送" : "Draft is empty", "warn");
+      return;
+    }
+    sending = true;
+    render(true);
+    try {
+      const res = await shared.invoke("sendMessage", {
+        to: thread.peer_address || thread.peer_key,
+        kind: "reply",
+        threadId: thread.thread_id,
+        replyTo: msg.id,
+        forUser,
+        forLlm,
+        expectReply: Boolean(msg.draft.expect_reply),
+        source: "user",
+      });
+      replyDrafts.set(thread.thread_id, {
+        forUser: "",
+        forLlm: "",
+        expectReply: false,
+        initializedFromDraftKey: `${msg.id}:${msg.draft.generated_at || ""}`,
+      });
+      expandedReplyLlmThreads.delete(thread.thread_id);
+      await shared.refreshState();
+      showToast(
+        res.pushed
+          ? isZh
+            ? "助理回复已实时送达对方"
+            : "Reply delivered live"
+          : isZh
+            ? "助理回复已入中继离线信箱"
+            : "Reply queued on relay",
+        "ok",
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      sending = false;
       render(true);
     }
   }
@@ -671,25 +768,26 @@ export function renderMainPanel(container, signal, shared) {
   }
 
   function getReplyDraft(thread, lastInMsg) {
+    const draftKey = lastInMsg?.draft ? `${lastInMsg.id}:${lastInMsg.draft.generated_at || ""}` : "";
     let draft = replyDrafts.get(thread.thread_id);
     if (!draft) {
       draft = {
         forUser: lastInMsg?.draft?.for_user || "",
         forLlm: lastInMsg?.draft?.for_llm || "",
         expectReply: Boolean(lastInMsg?.draft?.expect_reply),
-        initializedFromDraftId: lastInMsg?.draft ? lastInMsg.id : "",
+        initializedFromDraftKey: draftKey,
       };
       replyDrafts.set(thread.thread_id, draft);
     } else if (
       lastInMsg?.draft &&
-      draft.initializedFromDraftId !== lastInMsg.id &&
+      draft.initializedFromDraftKey !== draftKey &&
       !draft.forUser &&
       !draft.forLlm
     ) {
       draft.forUser = lastInMsg.draft.for_user || "";
       draft.forLlm = lastInMsg.draft.for_llm || "";
       draft.expectReply = Boolean(lastInMsg.draft.expect_reply);
-      draft.initializedFromDraftId = lastInMsg.id;
+      draft.initializedFromDraftKey = draftKey;
     }
     return draft;
   }
@@ -1152,9 +1250,13 @@ export function renderMainPanel(container, signal, shared) {
           ? isZh
             ? "隔离自动回复"
             : "Auto-replied"
-          : isZh
-            ? "我方发信"
-            : "Outbound"
+          : m.source === "handoff_assistant"
+            ? isZh
+              ? "CH 助理自动回信"
+              : "CH Handoff Reply"
+            : isZh
+              ? "我方发信"
+              : "Outbound"
         : `${isZh ? "来自" : "From"} ${env.from || m.contact_key}`;
 
       const chips = [
@@ -1212,10 +1314,12 @@ export function renderMainPanel(container, signal, shared) {
             onClick: () => {
               if (handoffMsgId === m.id) {
                 handoffMsgId = "";
+                handoffAutoSend = false;
                 handoffError = "";
               } else {
                 handoffMsgId = m.id;
                 handoffInstruction = "";
+                handoffAutoSend = false;
                 handoffError = "";
                 const defaultH = state?.handoff_harness === "claude" ? "claude-code" : state?.handoff_harness;
                 handoffHarness = defaultH || "antigravity";
@@ -1287,14 +1391,121 @@ export function renderMainPanel(container, signal, shared) {
             ])
           : null;
 
+      const handoffCallout = (() => {
+        const ht = m.handoff_thread;
+        if (isOut || !ht?.thread_id) return null;
+        const htid = String(ht.thread_id);
+        const st = String(ht.state || "");
+        if (st === "replied") return null;
+        const isSyncingThis = syncingHandoffMsgId === m.id;
+
+        if (st === "ready" && m.draft) {
+          return el("div", { class: "cx-a2a-handoff-callout is-ok" }, [
+            el("div", { class: "cx-a2a-row-gap" }, [
+              createIcon("check", 14),
+              el("span", {
+                text: ht.error
+                  ? ht.error
+                  : isZh
+                    ? `CH 助理 (${htid.slice(0, 8)}…) 已完成，回复内容已自动回填至下方回复框`
+                    : `CH agent (${htid.slice(0, 8)}…) finished — reply draft auto-filled below`,
+              }),
+            ]),
+            el("div", { class: "cx-a2a-row-gap" }, [
+              el("button", {
+                type: "button",
+                class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
+                onClick: () => applyMessageDraftToReply(activeThread, m),
+              }, [createIcon("compose", 12), el("span", { text: isZh ? "填入回复框" : "Fill Reply" })]),
+              el("button", {
+                type: "button",
+                class: "cx-a2a-btn cx-a2a-btn-primary cx-a2a-btn-xs",
+                disabled: sending || !state?.configured,
+                onClick: () => void handleQuickSendDraft(activeThread, m),
+              }, [createIcon("send", 12), el("span", { text: sending ? (isZh ? "发送中…" : "Sending…") : isZh ? "一键发出" : "Send Now" })]),
+            ]),
+          ]);
+        }
+
+        if (st === "auto_sent") {
+          return el("div", { class: "cx-a2a-handoff-callout is-ok" }, [
+            el("div", { class: "cx-a2a-row-gap" }, [
+              createIcon("check", 14),
+              el("span", {
+                text: isZh
+                  ? `CH 助理 (${htid.slice(0, 8)}…) 答完后已自动回信给对方`
+                  : `CH agent (${htid.slice(0, 8)}…) auto-replied to peer`,
+              }),
+            ]),
+          ]);
+        }
+
+        if (st === "waiting_input") {
+          return el("div", { class: "cx-a2a-handoff-callout is-warn" }, [
+            el("div", { class: "cx-a2a-row-gap" }, [
+              createIcon("bot", 14),
+              el("span", {
+                text: isZh
+                  ? `CH 助理 (${htid.slice(0, 8)}…) 正在等你回答问题，请打开会话确认`
+                  : `CH agent (${htid.slice(0, 8)}…) is waiting for your answer`,
+              }),
+            ]),
+            el("button", {
+              type: "button",
+              class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
+              disabled: Boolean(syncingHandoffMsgId),
+              onClick: () => void handleSyncHandoffResult(m.id, activeThread),
+            }, [createIcon("refresh", 12), el("span", { text: isSyncingThis ? (isZh ? "拉取中…" : "Syncing…") : isZh ? "拉取助理回答" : "Pull Reply" })]),
+          ]);
+        }
+
+        if (st === "failed") {
+          return el("div", { class: "cx-a2a-handoff-callout is-danger" }, [
+            el("div", { class: "cx-a2a-row-gap" }, [
+              createIcon("bot", 14),
+              el("span", { text: ht.error || (isZh ? "CH 助理会话未完成" : "CH agent thread did not complete") }),
+            ]),
+            el("button", {
+              type: "button",
+              class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
+              disabled: Boolean(syncingHandoffMsgId),
+              onClick: () => void handleSyncHandoffResult(m.id, activeThread),
+            }, [createIcon("refresh", 12), el("span", { text: isSyncingThis ? (isZh ? "拉取中…" : "Syncing…") : isZh ? "重新拉取" : "Retry Pull" })]),
+          ]);
+        }
+
+        // running or legacy handoff_thread without state
+        return el("div", { class: "cx-a2a-handoff-callout is-accent" }, [
+          el("div", { class: "cx-a2a-row-gap" }, [
+            createIcon("bot", 14),
+            el("span", {
+              text:
+                st === "running"
+                  ? isZh
+                    ? `CH 助理 (${htid.slice(0, 8)}…) 处理中，答完将${ht.auto_send ? "自动发回给对方" : "自动回填下方回复框"}…`
+                    : `CH agent (${htid.slice(0, 8)}…) running — will ${ht.auto_send ? "auto-send" : "auto-fill draft"} when done…`
+                  : isZh
+                    ? `已关联 CH 助理会话 (${htid.slice(0, 8)}…)，点击可一键拉取回答填入回复框`
+                    : `Linked CH agent thread (${htid.slice(0, 8)}…) — click to pull reply into draft`,
+            }),
+          ]),
+          el("button", {
+            type: "button",
+            class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
+            disabled: Boolean(syncingHandoffMsgId),
+            onClick: () => void handleSyncHandoffResult(m.id, activeThread),
+          }, [createIcon("refresh", 12), el("span", { text: isSyncingThis ? (isZh ? "拉取中…" : "Pulling…") : isZh ? "拉取助理回答" : "Pull Reply" })]),
+        ]);
+      })();
+
       const handoffBox =
         handoffMsgId === m.id
           ? el("div", { class: "cx-a2a-handoff-box" }, [
               el("div", {
                 class: "cx-a2a-muted-sm",
                 text: isZh
-                  ? "交代 CodexHost 助理怎么处理这封来信（Cmd/Ctrl + Enter 直接新建会话）："
-                  : "Optional instruction for the CodexHost agent (Cmd/Ctrl + Enter to launch):",
+                  ? "交代 CodexHost 助理怎么处理这封来信（答完自动回填回复框，无需手动复制）："
+                  : "Optional instruction for the CodexHost agent (auto-fills reply box when done):",
               }),
               el("textarea", {
                 rows: "2",
@@ -1312,6 +1523,21 @@ export function renderMainPanel(container, signal, shared) {
                   }
                 },
               }),
+              el("label", { class: "cx-a2a-checkbox" }, [
+                el("input", {
+                  type: "checkbox",
+                  checked: handoffAutoSend,
+                  onChange: (ev) => {
+                    handoffAutoSend = ev.target.checked;
+                    render(true);
+                  },
+                }),
+                el("span", {
+                  text: isZh
+                    ? "助理答完后自动发回给对方（默认不勾选：自动回填草稿待你确认）"
+                    : "Auto-send reply when agent finishes (unchecked: auto-fill draft for review)",
+                }),
+              ]),
               el("div", { class: "cx-a2a-handoff-actions" }, [
                 el("label", { class: "cx-a2a-inline-select" }, [
                   el("span", { text: isZh ? "新会话引擎：" : "Harness:" }),
@@ -1380,7 +1606,8 @@ export function renderMainPanel(container, signal, shared) {
           : null,
         el("div", { class: "cx-a2a-msg-body", text: m.for_user || (isZh ? "（空正文）" : "(Empty body)") }),
         policyCallout,
-        m.owner_note && m.local_status !== "policy_held"
+        handoffCallout,
+        m.owner_note && m.local_status !== "policy_held" && !handoffCallout
           ? el("div", { class: "cx-a2a-owner-note" }, [createIcon("sparkle", 12), el("span", { text: m.owner_note })])
           : null,
         actions.length > 0 ? el("div", { class: "cx-a2a-msg-actions" }, actions) : null,
@@ -1906,8 +2133,10 @@ export function renderMainPanel(container, signal, shared) {
       sending,
       draftingMsgId,
       handoffMsgId,
+      handoffAutoSend,
       handoffError,
       handingOff,
+      syncingHandoffMsgId,
       updatingContact,
       setupExpanded,
       deployGuideExpanded,

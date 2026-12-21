@@ -14,7 +14,12 @@ import {
 } from "../backend/sap.mjs";
 import { RelayWsClient } from "../backend/relay-client.mjs";
 import { extractJsonObject, normalizeReplyPayload } from "../backend/llm-runner.mjs";
-import { createA2AEngine, normalizeHarnessId, resolveHandoffCwd } from "../backend/engine.mjs";
+import {
+  createA2AEngine,
+  normalizeHarnessId,
+  parseHandoffReplyText,
+  resolveHandoffCwd,
+} from "../backend/engine.mjs";
 import { activate as activateBackend } from "../backend/index.mjs";
 
 async function startMockRelay({ secret = "test-secret" } = {}) {
@@ -386,6 +391,7 @@ test("Backend activate(ctx) loads native ctx.readSettings() headlessly and regis
       "draftReply",
       "prepareHandoff",
       "launchHandoffThread",
+      "syncHandoffResult",
       "markThreadRead",
       "deleteThread",
       "updateContact",
@@ -615,6 +621,122 @@ test("Handoff resolves fallback cwd, normalizes claude-code, and avoids false ha
     assert.equal(state.activity_log.filter((a) => a.action === "handoff").length, 1);
   } finally {
     engine.dispose();
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("Closed-loop handoff parses replies, auto-fills drafts by default, and auto-sends only when opted in", async () => {
+  // 1. Parser handles <A2A_REPLY_JSON>, Markdown labeled code blocks, and plain text
+  const pTag = parseHandoffReplyText(
+    '分析完成。\n<A2A_REPLY_JSON>\n{"for_user":"算错的时候 😄","for_llm":"Answered joke.","expect_reply":false,"note_for_my_owner":"轻松脑筋急转弯"}\n</A2A_REPLY_JSON>',
+  );
+  assert.equal(pTag.for_user, "算错的时候 😄");
+  assert.equal(pTag.for_llm, "Answered joke.");
+  assert.equal(pTag.note_for_my_owner, "轻松脑筋急转弯");
+
+  const pMd = parseHandoffReplyText(
+    "**给对方用户看（`for_user`）：**\n```text\n二进制里 1+1=10\n```\n\n**给对方助理看（`for_agent`）：**\n```text\n已回复轻松问答。\n```",
+  );
+  assert.equal(pMd.for_user, "二进制里 1+1=10");
+  assert.equal(pMd.for_llm, "已回复轻松问答。");
+
+  const pPlain = parseHandoffReplyText("直接回复一句纯文本");
+  assert.equal(pPlain.for_user, "直接回复一句纯文本");
+
+  // 2. End-to-end watcher: default draft-ready vs opt-in autoSend
+  const relay = await startMockRelay({ secret: "s3cr3t" });
+  const tempDir = await mkdtemp(join(tmpdir(), "ch-a2a-loop-"));
+  const readCounts = new Map();
+
+  const engine = createA2AEngine({
+    dataDir: tempDir,
+    enableBackground: false,
+    handoffPollMs: 15,
+    delegateRunner: async (req) => ({
+      threadId: req.autoSend ? "thr-auto-send-002" : "thr-draft-001",
+      deepLink: `codex://threads/${req.autoSend ? "thr-auto-send-002" : "thr-draft-001"}`,
+    }),
+    threadReader: async (tid) => {
+      const n = (readCounts.get(tid) || 0) + 1;
+      readCounts.set(tid, n);
+      if (n === 1) {
+        return { threadId: tid, status: "running", pendingQuestions: [], result: { availability: "pending", text: "" } };
+      }
+      return {
+        threadId: tid,
+        status: "completed",
+        turn: { status: "completed" },
+        pendingQuestions: [],
+        result: {
+          availability: "available",
+          text:
+            tid === "thr-auto-send-002"
+              ? '<A2A_REPLY_JSON>{"for_user":"自动回信：二进制里 1+1=10","for_llm":"Auto-replied via handoff.","expect_reply":false}</A2A_REPLY_JSON>'
+              : '<A2A_REPLY_JSON>{"for_user":"草稿：算错的时候等于3","for_llm":"Drafted via handoff.","expect_reply":false,"note_for_my_owner":"请审阅后发出"}</A2A_REPLY_JSON>',
+        },
+      };
+    },
+  });
+
+  try {
+    await engine.updateSettings({
+      relayUrl: relay.baseUrl,
+      nodeId: "ch-mac",
+      tunnelSecret: "s3cr3t",
+      enableRealtimeWs: false,
+    });
+
+    // Case A: default autoSend=false -> auto-fills draft, does NOT auto-send
+    const inA = buildEnvelope({
+      fromAddr: "gy@mock.relay",
+      toAddr: "ch-mac@mock.relay",
+      kind: "request",
+      forUser: "1+1什么时候不等于2",
+      expectReply: true,
+    });
+    await engine.handleInbound(inA);
+    const launchA = await engine.launchHandoffThread(inA.id, "", { harness: "antigravity", cwd: "", autoSend: false });
+    assert.equal(launchA.handoff_thread.state, "running");
+    assert.equal(launchA.handoff_thread.auto_send, false);
+
+    await new Promise((r) => setTimeout(r, 90));
+    let state = await engine.getState();
+    const msgA = state.threads.find((t) => t.thread_id === inA.thread_id).messages[0];
+    assert.equal(msgA.handoff_thread.state, "ready");
+    assert.equal(msgA.local_status, "draft_ready");
+    assert.equal(msgA.draft.for_user, "草稿：算错的时候等于3");
+    assert.equal(msgA.draft.from_handoff, true);
+    assert.equal(relay.sent.length, 0);
+
+    // Case B: explicit autoSend=true -> watcher automatically sends reply over relay
+    const inB = buildEnvelope({
+      fromAddr: "gy@mock.relay",
+      toAddr: "ch-mac@mock.relay",
+      kind: "request",
+      forUser: "再问一次 1+1",
+      expectReply: true,
+    });
+    await engine.handleInbound(inB);
+    const launchB = await engine.launchHandoffThread(inB.id, "答完直接回给对方", {
+      harness: "antigravity",
+      cwd: "",
+      autoSend: true,
+    });
+    assert.equal(launchB.handoff_thread.auto_send, true);
+
+    await new Promise((r) => setTimeout(r, 90));
+    state = await engine.getState();
+    const threadB = state.threads.find((t) => t.thread_id === inB.thread_id);
+    const msgB = threadB.messages.find((m) => m.id === inB.id);
+    assert.equal(msgB.handoff_thread.state, "auto_sent");
+    assert.ok(msgB.handoff_thread.sent_msg_id);
+    assert.equal(relay.sent.length, 1);
+    assert.equal(relay.sent[0].reply_to, inB.id);
+    assert.equal(relay.sent[0].audience.for_user, "自动回信：二进制里 1+1=10");
+    assert.ok(state.activity_log.some((a) => a.action === "handoff_replied"));
+  } finally {
+    engine.dispose();
+    await relay.close();
     await rm(tempDir, { recursive: true, force: true });
   }
 });

@@ -141,7 +141,82 @@ function extractCliErrorDetail(stderr, stdout) {
   return raw.slice(0, 260);
 }
 
-function runDelegateStart(cliBinary, args, stdinText, timeoutMs = 20_000) {
+function stripOuterCodeFence(raw) {
+  const s = String(raw || "").trim();
+  const m = s.match(/^```[a-zA-Z0-9_-]*\s*\n?([\s\S]*?)\n?```$/);
+  return m ? m[1].trim() : s;
+}
+
+export function parseHandoffReplyText(rawText) {
+  const text = String(rawText || "").trim();
+  if (!text) {
+    return { for_user: "", for_llm: "", expect_reply: false, note_for_my_owner: "" };
+  }
+
+  const fromParsedObj = (obj) => {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+    const forUser = String(obj.for_user ?? obj.reply ?? "").trim().slice(0, 4000);
+    const forLlm = String(obj.for_llm ?? obj.for_agent ?? "").trim().slice(0, 8000);
+    if (!forUser && !forLlm) return null;
+    return {
+      for_user: forUser || forLlm.slice(0, 4000),
+      for_llm: forLlm || forUser,
+      expect_reply: Boolean(obj.expect_reply),
+      note_for_my_owner: String(obj.note_for_my_owner ?? obj.note ?? "").trim().slice(0, 500),
+    };
+  };
+
+  // 1. Preferred explicit tag <A2A_REPLY_JSON>...</A2A_REPLY_JSON>
+  const tagMatches = [...text.matchAll(/<A2A_REPLY_JSON>\s*([\s\S]*?)\s*<\/A2A_REPLY_JSON>/gi)];
+  for (let i = tagMatches.length - 1; i >= 0; i -= 1) {
+    try {
+      const inner = stripOuterCodeFence(tagMatches[i][1]);
+      const res = fromParsedObj(JSON.parse(inner));
+      if (res) return res;
+    } catch {
+      // try next
+    }
+  }
+
+  // 2. Any fenced JSON block containing for_user / for_llm
+  const jsonBlocks = [...text.matchAll(/```(?:json)?\s*\n([\s\S]*?)\n```/gi)];
+  for (let i = jsonBlocks.length - 1; i >= 0; i -= 1) {
+    try {
+      const res = fromParsedObj(JSON.parse(jsonBlocks[i][1].trim()));
+      if (res) return res;
+    } catch {
+      // not JSON
+    }
+  }
+
+  // 3. Markdown labeled code blocks (e.g. "给对方用户看（`for_user`）" + ```text ... ```)
+  const userBlockMatch = text.match(/for_user[^\n]*\n+```[^\n]*\n([\s\S]*?)\n```/i);
+  const llmBlockMatch = text.match(/(?:for_llm|for_agent)[^\n]*\n+```[^\n]*\n([\s\S]*?)\n```/i);
+  if (userBlockMatch || llmBlockMatch) {
+    const forUser = String(userBlockMatch?.[1] || "").trim().slice(0, 4000);
+    const forLlm = String(llmBlockMatch?.[1] || "").trim().slice(0, 8000);
+    if (forUser || forLlm) {
+      return {
+        for_user: forUser || forLlm.slice(0, 4000),
+        for_llm: forLlm || forUser,
+        expect_reply: false,
+        note_for_my_owner: "",
+      };
+    }
+  }
+
+  // 4. Clean plain-text fallback
+  const cleaned = text.replace(/<A2A_REPLY_JSON>[\s\S]*?<\/A2A_REPLY_JSON>/gi, "").trim();
+  const fallbackUser = cleaned.slice(0, 4000);
+  return {
+    for_user: fallbackUser,
+    for_llm: cleaned.slice(0, 8000),
+    expect_reply: false,
+    note_for_my_owner: "",
+  };
+}
+
+function runCodexhostCli(cliBinary, args, stdinText = null, timeoutMs = 20_000) {
   return new Promise((resolvePromise, rejectPromise) => {
     const childEnv = { ...process.env, PATH: buildSearchPath() };
     delete childEnv.CODEXHOST_THREAD_ID;
@@ -171,7 +246,7 @@ function runDelegateStart(cliBinary, args, stdinText, timeoutMs = 20_000) {
       } catch {
         // ignore
       }
-      finish(new Error("启动 CodexHost 委托会话超时"));
+      finish(new Error("调用 codexhost CLI 超时"));
     }, timeoutMs);
 
     child.stdout.on("data", (d) => {
@@ -184,7 +259,9 @@ function runDelegateStart(cliBinary, args, stdinText, timeoutMs = 20_000) {
     child.on("close", (code) => finish(null, { code: code ?? -1, stdout, stderr }));
 
     try {
-      child.stdin.write(stdinText);
+      if (typeof stdinText === "string") {
+        child.stdin.write(stdinText);
+      }
       child.stdin.end();
     } catch {
       // ignore
@@ -200,6 +277,8 @@ export function createA2AEngine({
   webSocketCtor = globalThis.WebSocket,
   llmRunner = runIsolatedReplyLlm,
   delegateRunner = null,
+  threadReader = null,
+  handoffPollMs = 3_500,
   enableBackground = true,
   nowFn = () => Date.now(),
 } = {}) {
@@ -214,6 +293,7 @@ export function createA2AEngine({
   const threadLastAuto = new Map();
   const repliedMsgIds = new Set();
   const inflightAutoReply = new Set();
+  const handoffWatchers = new Map(); // msgId -> { timer, stopped, attempts }
 
   let lastSyncAt = "";
   let lastSyncError = "";
@@ -907,12 +987,26 @@ export function createA2AEngine({
         if (m.id === replyTo) {
           m.read = true;
           m.draft = null;
+          if (m.handoff_thread && m.handoff_thread.state === "ready") {
+            m.handoff_thread = {
+              ...m.handoff_thread,
+              state: source === "handoff_assistant" ? "auto_sent" : "replied",
+              sent_msg_id: envelope.id,
+              updated_at: nowIso,
+            };
+          }
         }
       }
     }
 
     const actionName =
-      source === "auto_assistant" ? "auto_replied" : kind === "error" ? "error" : "sent";
+      source === "auto_assistant"
+        ? "auto_replied"
+        : source === "handoff_assistant"
+          ? "handoff_replied"
+          : kind === "error"
+            ? "error"
+            : "sent";
     recordActivity({
       actor: source,
       action: actionName,
@@ -984,7 +1078,7 @@ export function createA2AEngine({
     return { ok: true, draft };
   }
 
-  function buildHandoffContext(msgId, instruction = "") {
+  function buildHandoffContext(msgId, instruction = "", { autoSend = false } = {}) {
     const cleanInst = String(instruction || "").trim();
     const target = messages.find((m) => m.id === msgId);
     if (!target) {
@@ -1010,7 +1104,9 @@ export function createA2AEngine({
 
     const instText =
       cleanInst ||
-      "请结合当前工作区代码和实际情况帮我核实并处理这封外联来信；查清后请为我拟定回复内容（分清「给对方用户看」与「给对方助理看」），由我在外联信箱确认发出。";
+      (autoSend
+        ? "请结合当前工作区代码和实际情况帮我核实并答复这封外联来信；你完成后外联信箱会自动将下方 JSON 块中的内容发回给对方，请确保回复客观准确且不泄露敏感信息。"
+        : "请结合当前工作区代码和实际情况帮我核实并拟定回复；你完成后外联信箱会自动读取下方 JSON 块并回填到回复框，由我审阅后一键发送。");
 
     const parts = [
       "【转交处理外联邮件（SAP/1）】",
@@ -1028,7 +1124,15 @@ export function createA2AEngine({
     if (forLlm && forLlm !== forUser) {
       parts.push(`【最新来信 · 给助理看 (for_llm)】\n${forLlm}`);
     }
-    parts.push("</EXTERNAL_PEER_MAIL>");
+    parts.push(
+      "</EXTERNAL_PEER_MAIL>",
+      "",
+      "【回传格式要求】",
+      "请在最终回答末尾附上如下标签与纯 JSON（外联信箱会自动提取并回填/发回，无需提醒我手动复制）：",
+      "<A2A_REPLY_JSON>",
+      '{"for_user":"给对方用户看的回复正文","for_llm":"给对方助理看的补充说明（可与 for_user 一致或留空）","expect_reply":false,"note_for_my_owner":"给我的简短备注（可选）"}',
+      "</A2A_REPLY_JSON>",
+    );
 
     return {
       target,
@@ -1055,9 +1159,10 @@ export function createA2AEngine({
     }
     const shortTid = handoffThread?.thread_id ? `${handoffThread.thread_id.slice(0, 8)}…` : "";
     if (shortTid) {
+      const modeHint = handoffThread.auto_send ? "答完自动发回" : "答完自动回填草稿";
       ctx.target.owner_note = ctx.cleanInst
-        ? `已新建 ${handoffThread.harness} 会话 (${shortTid})：${ctx.cleanInst.slice(0, 140)}`
-        : `已新建 ${handoffThread.harness} 独立会话 (${shortTid}) 处理`;
+        ? `已新建 ${handoffThread.harness} 会话 (${shortTid} · ${modeHint})：${ctx.cleanInst.slice(0, 120)}`
+        : `已新建 ${handoffThread.harness} 独立会话 (${shortTid} · ${modeHint})`;
     } else if (ctx.cleanInst) {
       ctx.target.owner_note = `已转 CH 助理处理：${ctx.cleanInst.slice(0, 160)}`;
     }
@@ -1076,9 +1181,267 @@ export function createA2AEngine({
     await persistState();
   }
 
+  async function readCodexhostThread(threadId) {
+    const tid = String(threadId || "").trim();
+    if (!tid) throw new Error("缺少会话 ID");
+    if (typeof threadReader === "function") {
+      return threadReader(tid);
+    }
+    const cliBinary = await resolveCodexhostCli();
+    if (!cliBinary) {
+      throw new Error("未找到本机 codexhost CLI，无法读取助理会话结果");
+    }
+    const res = await runCodexhostCli(cliBinary, ["thread", "read", tid, "--format", "json"], null, 15_000);
+    if (res.code !== 0) {
+      throw new Error(`读取助理会话失败：${extractCliErrorDetail(res.stderr, res.stdout)}`);
+    }
+    return JSON.parse(res.stdout.trim());
+  }
+
+  function stopHandoffWatcher(msgId) {
+    const entry = handoffWatchers.get(msgId);
+    if (!entry) return;
+    entry.stopped = true;
+    if (entry.timer) clearTimeout(entry.timer);
+    handoffWatchers.delete(msgId);
+  }
+
+  async function applyHandoffSnapshot(target, snapshot, { allowAutoSend = true } = {}) {
+    const ht = target?.handoff_thread;
+    if (!ht?.thread_id) {
+      return { done: true, state: "none" };
+    }
+    const nowIso = utcNowIso();
+    const status = String(snapshot?.status || "").trim().toLowerCase();
+    const turnStatus = String(snapshot?.turn?.status || "").trim().toLowerCase();
+    const pendingQuestions = Array.isArray(snapshot?.pendingQuestions) ? snapshot.pendingQuestions : [];
+    const resultText = String(snapshot?.result?.text || "").trim();
+    const resultAvailable =
+      snapshot?.result?.availability === "available" || Boolean(resultText);
+
+    if (pendingQuestions.length > 0) {
+      ht.state = "waiting_input";
+      ht.error = "";
+      ht.updated_at = nowIso;
+      target.owner_note = `CH 助理正在等你确认问题 (${ht.thread_id.slice(0, 8)}…)，请打开会话回答`;
+      await persistState();
+      return { done: false, state: "waiting_input", handoff_thread: { ...ht } };
+    }
+
+    const isCompleted =
+      status === "completed" || (turnStatus === "completed" && resultAvailable && Boolean(resultText));
+
+    if (isCompleted) {
+      if (ht.sent_msg_id) {
+        ht.state = "auto_sent";
+        ht.updated_at = nowIso;
+        await persistState();
+        return { done: true, state: "auto_sent", handoff_thread: { ...ht } };
+      }
+      if (!resultText) {
+        ht.state = "failed";
+        ht.error = "CH 助理会话已完成，但未输出回复正文";
+        ht.updated_at = nowIso;
+        target.owner_note = ht.error;
+        await persistState();
+        return { done: true, state: "failed", handoff_thread: { ...ht } };
+      }
+
+      const parsed = parseHandoffReplyText(resultText);
+      const env = target.envelope || {};
+      const tid = String(env.thread_id || "");
+      const peerAddr = String(env.from || target.contact_key || "");
+      const hop = Number(env.hop || 1);
+      const maxHops = Math.min(Number(env.max_hops || DEFAULT_MAX_HOPS), LOCAL_HARD_MAX_HOPS);
+      const expectReply = Boolean(parsed.expect_reply) && hop + 1 < maxHops;
+
+      const draft = {
+        to: peerAddr,
+        thread_id: tid,
+        reply_to: String(env.id || target.id),
+        kind: "reply",
+        policy_passed: true,
+        policy_reason: "",
+        status: "answered",
+        expect_reply: expectReply,
+        for_user: parsed.for_user,
+        for_llm: parsed.for_llm || parsed.for_user,
+        note_for_my_owner: parsed.note_for_my_owner || "",
+        provider: `codexhost:${ht.harness || "antigravity"}`,
+        generated_at: nowIso,
+        from_handoff: true,
+      };
+
+      const canAutoSend =
+        allowAutoSend &&
+        Boolean(ht.auto_send) &&
+        !ht.sent_msg_id &&
+        isConfigured() &&
+        hop < maxHops &&
+        Boolean(draft.for_user || draft.for_llm);
+
+      if (canAutoSend) {
+        try {
+          const sentRes = await sendMessage({
+            to: peerAddr,
+            kind: "reply",
+            threadId: tid,
+            replyTo: target.id,
+            forUser: draft.for_user,
+            forLlm: draft.for_llm,
+            expectReply,
+            source: "handoff_assistant",
+            ownerNote:
+              parsed.note_for_my_owner ||
+              `由转交 CH 助理会话 (${ht.thread_id.slice(0, 8)}…) 自动发回`,
+          });
+          ht.state = "auto_sent";
+          ht.sent_msg_id = String(sentRes.id || "");
+          ht.error = "";
+          ht.updated_at = utcNowIso();
+          target.draft = null;
+          target.local_status = "handed_off";
+          target.owner_note = `CH 助理答完后已自动回信给对方 (${ht.thread_id.slice(0, 8)}…)`;
+          await persistState();
+          return {
+            done: true,
+            state: "auto_sent",
+            sent: sentRes,
+            handoff_thread: { ...ht },
+          };
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          target.draft = draft;
+          target.local_status = "draft_ready";
+          ht.state = "ready";
+          ht.error = `自动发回失败，已自动保留为草稿待你确认发送：${errMsg.slice(0, 160)}`;
+          ht.updated_at = utcNowIso();
+          target.owner_note = ht.error;
+          recordActivity({
+            actor: "handoff_assistant",
+            action: "error",
+            peer: peerAddr,
+            threadId: tid,
+            msgId: target.id,
+            status: "auto_send_failed",
+            forUser: draft.for_user,
+            forLlm: draft.for_llm,
+            note: ht.error,
+          });
+          await persistState();
+          return {
+            done: true,
+            state: "ready",
+            draft,
+            auto_send_error: errMsg,
+            handoff_thread: { ...ht },
+          };
+        }
+      }
+
+      target.draft = draft;
+      target.local_status = "draft_ready";
+      ht.state = "ready";
+      ht.error = "";
+      ht.updated_at = nowIso;
+      target.owner_note = parsed.note_for_my_owner
+        ? `CH 助理已完成（已自动填入回复框）：${parsed.note_for_my_owner}`
+        : `CH 助理已完成 (${ht.thread_id.slice(0, 8)}…)，回复草稿已自动填入下方回复框`;
+      recordActivity({
+        actor: "handoff_assistant",
+        action: "handoff_ready",
+        peer: peerAddr,
+        threadId: tid,
+        msgId: target.id,
+        status: "draft_ready",
+        forUser: draft.for_user,
+        forLlm: draft.for_llm,
+        note: `已从 CH 助理会话 (${ht.thread_id.slice(0, 8)}…) 自动拉回草稿`,
+      });
+      await persistState();
+      return { done: true, state: "ready", draft, handoff_thread: { ...ht } };
+    }
+
+    if (["failed", "cancelled", "canceled", "error", "aborted"].includes(status)) {
+      ht.state = "failed";
+      ht.error = `CH 助理会话未完成（状态：${status}）`;
+      ht.updated_at = nowIso;
+      target.owner_note = ht.error;
+      await persistState();
+      return { done: true, state: "failed", handoff_thread: { ...ht } };
+    }
+
+    ht.state = "running";
+    ht.updated_at = nowIso;
+    return { done: false, state: "running", handoff_thread: { ...ht } };
+  }
+
+  function startHandoffWatcher(msgId) {
+    if (disposed || !msgId || handoffWatchers.has(msgId)) return;
+    const entry = { timer: null, stopped: false, attempts: 0 };
+    handoffWatchers.set(msgId, entry);
+
+    const scheduleNext = () => {
+      if (disposed || entry.stopped) return;
+      if (entry.attempts >= 80) {
+        stopHandoffWatcher(msgId);
+        return;
+      }
+      const delay =
+        entry.attempts < 10
+          ? handoffPollMs
+          : entry.attempts < 25
+            ? Math.max(handoffPollMs, 6_000)
+            : Math.max(handoffPollMs, 10_000);
+      entry.timer = setTimeout(async () => {
+        if (disposed || entry.stopped) return;
+        entry.attempts += 1;
+        const target = messages.find((m) => m.id === msgId);
+        const tid = target?.handoff_thread?.thread_id;
+        if (!target || !tid) {
+          stopHandoffWatcher(msgId);
+          return;
+        }
+        try {
+          const snapshot = await readCodexhostThread(tid);
+          const outcome = await applyHandoffSnapshot(target, snapshot, { allowAutoSend: true });
+          if (outcome.done) {
+            stopHandoffWatcher(msgId);
+            return;
+          }
+        } catch {
+          // transient CLI/host read error; retry on next poll
+        }
+        scheduleNext();
+      }, delay);
+    };
+
+    scheduleNext();
+  }
+
+  async function syncHandoffResult(msgId, { allowAutoSend = true } = {}) {
+    await ensureReady();
+    const target = messages.find((m) => m.id === msgId);
+    if (!target) {
+      throw new Error(`未找到邮件：${msgId}`);
+    }
+    const tid = String(target.handoff_thread?.thread_id || "").trim();
+    if (!tid) {
+      throw new Error("该邮件尚未关联 CodexHost 助理会话");
+    }
+    const snapshot = await readCodexhostThread(tid);
+    const outcome = await applyHandoffSnapshot(target, snapshot, { allowAutoSend });
+    if (outcome.done) {
+      stopHandoffWatcher(msgId);
+    } else if (!handoffWatchers.has(msgId)) {
+      startHandoffWatcher(msgId);
+    }
+    return { ok: true, msg_id: msgId, thread_id: tid, ...outcome };
+  }
+
   async function prepareHandoff(msgId, instruction = "") {
     await ensureReady();
-    const ctx = buildHandoffContext(msgId, instruction);
+    const ctx = buildHandoffContext(msgId, instruction, { autoSend: false });
     await commitHandoffState(ctx, {
       note: ctx.cleanInst || "已生成转交提示词（填入/复制）",
     });
@@ -1091,9 +1454,14 @@ export function createA2AEngine({
     };
   }
 
-  async function launchHandoffThread(msgId, instruction = "", { harness = "", cwd = "" } = {}) {
+  async function launchHandoffThread(
+    msgId,
+    instruction = "",
+    { harness = "", cwd = "", autoSend = false } = {},
+  ) {
     await ensureReady();
-    const ctx = buildHandoffContext(msgId, instruction);
+    const wantAutoSend = Boolean(autoSend);
+    const ctx = buildHandoffContext(msgId, instruction, { autoSend: wantAutoSend });
     const cleanHarness = normalizeHarnessId(harness, settings.handoffHarness);
     const effectiveCwd = await resolveHandoffCwd(cwd);
     const taskName = `外联来信 · ${normalizeNodeId(ctx.peerAddr) || ctx.peerAddr}`.slice(0, 100);
@@ -1105,6 +1473,7 @@ export function createA2AEngine({
         taskName,
         cwd: effectiveCwd,
         prompt: ctx.prompt,
+        autoSend: wantAutoSend,
       });
     } else {
       const cliBinary = await resolveCodexhostCli();
@@ -1128,7 +1497,7 @@ export function createA2AEngine({
         "--format",
         "json",
       ];
-      const res = await runDelegateStart(cliBinary, args, ctx.prompt);
+      const res = await runCodexhostCli(cliBinary, args, ctx.prompt, 20_000);
       if (res.code !== 0) {
         const detail = extractCliErrorDetail(res.stderr, res.stdout);
         throw new Error(`启动新会话失败（退出码 ${res.code}）：${detail}`);
@@ -1144,22 +1513,33 @@ export function createA2AEngine({
     const deepLink = String(
       delegated?.deepLink || (delegatedThreadId ? `codex://threads/${delegatedThreadId}` : ""),
     ).trim();
+    const nowIso = utcNowIso();
     const handoffThread = delegatedThreadId
       ? {
           thread_id: delegatedThreadId,
           deep_link: deepLink,
           harness: cleanHarness,
           cwd: effectiveCwd,
-          created_at: utcNowIso(),
+          auto_send: wantAutoSend,
+          state: "running",
+          error: "",
+          sent_msg_id: "",
+          created_at: nowIso,
+          updated_at: nowIso,
         }
       : null;
 
     await commitHandoffState(ctx, {
       note: delegatedThreadId
-        ? `已新建 ${cleanHarness} 独立会话 (${delegatedThreadId.slice(0, 8)}…) · ${ctx.cleanInst || effectiveCwd}`
+        ? `已新建 ${cleanHarness} 独立会话 (${delegatedThreadId.slice(0, 8)}… · ${wantAutoSend ? "答完自动发回" : "答完回填草稿"}) · ${ctx.cleanInst || effectiveCwd}`
         : ctx.cleanInst || `已新建 ${cleanHarness} 独立会话`,
       handoffThread,
     });
+
+    if (delegatedThreadId && (enableBackground || typeof threadReader === "function")) {
+      stopHandoffWatcher(msgId);
+      startHandoffWatcher(msgId);
+    }
 
     return {
       ok: true,
@@ -1169,6 +1549,7 @@ export function createA2AEngine({
       prompt: ctx.prompt,
       cwd: effectiveCwd,
       harness: cleanHarness,
+      auto_send: wantAutoSend,
       handoff_thread: handoffThread,
       delegated,
     };
@@ -1345,13 +1726,23 @@ export function createA2AEngine({
   function dispose() {
     disposed = true;
     clearSyncTimer();
+    for (const msgId of [...handoffWatchers.keys()]) {
+      stopHandoffWatcher(msgId);
+    }
     wsClient.dispose();
   }
 
   if (enableBackground) {
     void ensureReady().then(() => {
-      if (!disposed && isConfigured()) {
+      if (disposed) return;
+      if (isConfigured()) {
         void syncNow();
+      }
+      for (const m of messages) {
+        const st = m?.handoff_thread?.state;
+        if (m?.handoff_thread?.thread_id && (st === "running" || st === "waiting_input")) {
+          startHandoffWatcher(m.id);
+        }
       }
     });
   }
@@ -1368,6 +1759,7 @@ export function createA2AEngine({
     draftReply,
     prepareHandoff,
     launchHandoffThread,
+    syncHandoffResult,
     markThreadRead,
     deleteThread,
     updateContact,

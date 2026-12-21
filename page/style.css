@@ -991,6 +991,41 @@
   word-break: break-word;
 }
 
+.cx-a2a-handoff-callout {
+  padding: 8px 11px;
+  border-radius: calc(var(--a2a-radius) - 2px);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cx-a2a-handoff-callout.is-ok {
+  background: var(--a2a-ok-soft);
+  border: 1px solid color-mix(in srgb, var(--a2a-ok) 32%, transparent);
+  color: var(--a2a-ok);
+}
+
+.cx-a2a-handoff-callout.is-accent {
+  background: var(--a2a-accent-soft);
+  border: 1px solid var(--a2a-accent-border);
+  color: var(--a2a-accent);
+}
+
+.cx-a2a-handoff-callout.is-warn {
+  background: var(--a2a-warn-soft);
+  border: 1px solid var(--a2a-warn-border);
+  color: var(--a2a-warn);
+}
+
+.cx-a2a-handoff-callout.is-danger {
+  background: var(--a2a-danger-soft);
+  border: 1px solid var(--a2a-danger-border);
+  color: var(--a2a-danger);
+}
+
 /* Sticky bottom reply composer */
 .cx-a2a-reply-form {
   display: flex;

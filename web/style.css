@@ -511,6 +511,20 @@ body[data-ds-dark-theme] .cx-a2a-avatar-rose, .cx-a2a-root[data-color-scheme="da
   line-height: 1.45;
   word-break: break-word;
 }
+.cx-a2a-handoff-callout {
+  padding: 8px 11px;
+  border-radius: calc(var(--a2a-radius) - 2px);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.cx-a2a-handoff-callout.is-ok { background: var(--a2a-ok-soft); border: 1px solid rgba(22, 163, 74, 0.3); color: var(--a2a-ok); }
+.cx-a2a-handoff-callout.is-accent { background: var(--a2a-accent-soft); border: 1px solid var(--a2a-accent-border); color: var(--a2a-accent); }
+.cx-a2a-handoff-callout.is-warn { background: var(--a2a-warn-soft); border: 1px solid var(--a2a-warn-border); color: var(--a2a-warn); }
+.cx-a2a-handoff-callout.is-danger { background: var(--a2a-danger-soft); border: 1px solid var(--a2a-danger-border); color: var(--a2a-danger); }
 .cx-a2a-reply-form { display: flex; flex-direction: column; gap: 8px; padding-top: 10px; border-top: 1px solid var(--a2a-border-fine); flex-shrink: 0; }
 .cx-a2a-reply-foot, .cx-a2a-compose-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
 .cx-a2a-kbd-hint { font-size: 11px; color: var(--a2a-subtle); }

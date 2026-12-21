@@ -57,6 +57,8 @@ export const KIND_LABELS = {
 export const ACTIVITY_META = {
   zh: {
     auto_replied: { label: "自动回复", tone: "ok" },
+    handoff_replied: { label: "助理自动回信", tone: "ok" },
+    handoff_ready: { label: "助理草稿就绪", tone: "ok" },
     policy_held: { label: "放行拦截", tone: "danger" },
     handoff: { label: "转交助理", tone: "accent" },
     sent: { label: "已发邮件", tone: "warn" },
@@ -67,6 +69,8 @@ export const ACTIVITY_META = {
   },
   en: {
     auto_replied: { label: "Auto-replied", tone: "ok" },
+    handoff_replied: { label: "Handoff sent", tone: "ok" },
+    handoff_ready: { label: "Handoff ready", tone: "ok" },
     policy_held: { label: "Policy held", tone: "danger" },
     handoff: { label: "Handed off", tone: "accent" },
     sent: { label: "Sent", tone: "warn" },
@@ -80,6 +84,7 @@ export const ACTIVITY_META = {
 export const ACTOR_LABELS = {
   zh: {
     auto_assistant: "隔离自动执行",
+    handoff_assistant: "转交 CH 助理",
     assistant_ctl: "助理代发",
     user: "主人操作",
     peer: "对端来信",
@@ -87,6 +92,7 @@ export const ACTOR_LABELS = {
   },
   en: {
     auto_assistant: "Isolated Auto",
+    handoff_assistant: "CH Handoff Agent",
     assistant_ctl: "Assistant",
     user: "Owner",
     peer: "External Peer",

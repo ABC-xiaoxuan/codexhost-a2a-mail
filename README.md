@@ -7,7 +7,7 @@ CodexHost 统一 Host 扩展（`manifestVersion: 2`，**Desktop + Web 跨端 `pa
 ![Light Preview](assets/preview-light.png)
 ![Dark Preview](assets/preview-dark.png)
 
-## 核心功能（v1.2.3）
+## 核心功能（v1.3.0）
 
 - **原生级 UI 与全高分栏体验**：
   - 全套 1.5px 线性 SVG 图标体系、节点首字母头像与中继在线状态圆点、全高弹性分栏（左右独立滚动 + 吸底回复栏）与窄屏/手机单屏切换；
@@ -22,12 +22,12 @@ CodexHost 统一 Host 扩展（`manifestVersion: 2`，**Desktop + Web 跨端 `pa
   - **单实例共享后端（`backend`）**：原生对接 `ctx.readSettings()` / `ctx.writeSettings()`，随共享 Host 启动即自动连上独立中继收信，并提供**本机隔离引擎探测状态**（`agy / claude / codex / opencode / local-http`），发版 ZIP 内合并为纯净单文件 `backend/index.mjs`。
 - **标准 SAP/1 协议 & 安全边界**：
   - 100% 兼容 `PROTOCOL_SAP_V1`（双受众 `for_user` / `for_llm`、未知字段透传、`hop`/`max_hops` 防循环、`unsupported_proto` 协商）；
-  - 仅对实际来信节点建档，自动只读回复经无工具隔离引擎校验 `allow_rule`，代码层硬门禁拦截未通过消息；一键转交 CodexHost 助理时自动补齐有效工作目录并附加 `<EXTERNAL_PEER_MAIL>` 安全边界。
+  - 仅对实际来信节点建档，自动只读回复经无工具隔离引擎校验 `allow_rule`，代码层硬门禁拦截未通过消息；一键转交 CodexHost 助理时自动补齐有效工作目录、附加 `<EXTERNAL_PEER_MAIL>` 安全边界，并在助理完成后**自动拉回草稿回填回复框（默认人审后一键发出，也支持单次勾选「答完自动发回」）**，彻底告别手动复制。
 
 ## 安装插件
 
 1. **插件市场（推荐）**：在 CodexHost Desktop「设置 → 插件」或 Web「插件」中心搜索 **`外联信箱` / `a2a-mail`** 一键安装；
-2. **手动 ZIP 导入**：从 [Releases](https://github.com/ABC-xiaoxuan/codexhost-a2a-mail/releases) 下载最新 `codexhost-a2a-mail-v1.2.3.zip`，选择 **「从 ZIP 导入」**；
+2. **手动 ZIP 导入**：从 [Releases](https://github.com/ABC-xiaoxuan/codexhost-a2a-mail/releases) 下载最新 `codexhost-a2a-mail-v1.3.0.zip`，选择 **「从 ZIP 导入」**；
 3. 打开 **外联信箱** 页面，填入你的 SAP/1 中继地址、本机 `node_id` 与密钥，点击 **「测试连接 → 保存并连接」** 即可使用。
 
 <a id="self-hosted-relay"></a>

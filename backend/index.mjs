@@ -41,6 +41,12 @@ export async function activate(ctx) {
     engine.launchHandoffThread(String(params?.msgId || ""), String(params?.instruction || ""), {
       harness: String(params?.harness || ""),
       cwd: String(params?.cwd || ""),
+      autoSend: Boolean(params?.autoSend),
+    }),
+  );
+  ctx.handle("syncHandoffResult", async (params) =>
+    engine.syncHandoffResult(String(params?.msgId || ""), {
+      allowAutoSend: params?.allowAutoSend === undefined ? true : Boolean(params.allowAutoSend),
     }),
   );
   ctx.handle("markThreadRead", async (params) =>
