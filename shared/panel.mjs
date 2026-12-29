@@ -1312,6 +1312,23 @@ export function renderMainPanel(container, signal, shared) {
       if (m.local_status === "draft_ready") {
         chips.push(el("span", { class: "cx-a2a-chip cx-a2a-chip-accent" }, [createIcon("sparkle", 11), el("span", { text: isZh ? "草稿就绪" : "Draft ready" })]));
       }
+      if (m.local_status === "replied" || m.local_status === "auto_replied") {
+        chips.push(
+          el("span", { class: "cx-a2a-chip cx-a2a-chip-ok" }, [
+            createIcon("check", 11),
+            el("span", {
+              text:
+                m.local_status === "auto_replied"
+                  ? isZh
+                    ? "已自动回复"
+                    : "Auto-replied"
+                  : isZh
+                    ? "已回复"
+                    : "Replied",
+            }),
+          ]),
+        );
+      }
       if (m.local_status === "blocked") {
         chips.push(el("span", { class: "cx-a2a-chip", text: isZh ? "已拦截" : "Blocked" }));
       }

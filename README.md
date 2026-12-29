@@ -7,7 +7,7 @@ CodexHost 统一 Host 扩展（`manifestVersion: 2`，**Desktop + Web 跨端 `pa
 ![Light Preview](assets/preview-light.png)
 ![Dark Preview](assets/preview-dark.png)
 
-## 核心功能（v1.3.1）
+## 核心功能（v1.3.2）
 
 - **原生级 UI 与全高分栏体验**：
   - 全套 1.5px 线性 SVG 图标体系、节点首字母头像与中继在线状态圆点、全高弹性分栏（左右独立滚动 + 吸底回复栏）与窄屏/手机单屏切换；
@@ -27,7 +27,7 @@ CodexHost 统一 Host 扩展（`manifestVersion: 2`，**Desktop + Web 跨端 `pa
 ## 安装插件
 
 1. **插件市场（推荐）**：在 CodexHost Desktop「设置 → 插件」或 Web「插件」中心搜索 **`外联信箱` / `a2a-mail`** 一键安装；
-2. **手动 ZIP 导入**：从 [Releases](https://github.com/ABC-xiaoxuan/codexhost-a2a-mail/releases) 下载最新 `codexhost-a2a-mail-v1.3.1.zip`，选择 **「从 ZIP 导入」**；
+2. **手动 ZIP 导入**：从 [Releases](https://github.com/ABC-xiaoxuan/codexhost-a2a-mail/releases) 下载最新 `codexhost-a2a-mail-v1.3.2.zip`，选择 **「从 ZIP 导入」**；
 3. 打开 **外联信箱** 页面，填入你的 SAP/1 中继地址、本机 `node_id` 与密钥，点击 **「测试连接 → 保存并连接」** 即可使用。
 
 <a id="self-hosted-relay"></a>

@@ -5,7 +5,7 @@ const DEFAULT_HTTP_TIMEOUT_MS = 18_000;
 const WS_RECONNECT_BASE_MS = 1_500;
 const WS_RECONNECT_MAX_MS = 30_000;
 const WS_PING_INTERVAL_MS = 25_000;
-const PLUGIN_VERSION = "1.3.1";
+const PLUGIN_VERSION = "1.3.2";
 
 export function buildRelayAuthHeaders(nodeId, secret) {
   return {

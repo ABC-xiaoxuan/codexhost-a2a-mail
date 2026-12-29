@@ -399,11 +399,39 @@ export function createA2AEngine({
               .filter((m) => m && typeof m === "object" && m.envelope && typeof m.envelope === "object")
               .slice(-MAX_STORED_MESSAGES);
             repliedMsgIds.clear();
-            for (const m of messages) {
+            const threadLastOutReplyIdx = new Map();
+            messages.forEach((m, idx) => {
               if (m.direction === "out") {
                 const rt = String(m.envelope?.reply_to || "").trim();
                 if (rt) repliedMsgIds.add(rt);
+                const tid = String(m.envelope?.thread_id || "").trim();
+                if (tid && String(m.envelope?.kind || "reply") === "reply") {
+                  threadLastOutReplyIdx.set(tid, idx);
+                }
               }
+            });
+            // Migrate legacy persisted messages that remained stuck in draft_ready / policy_held after being replied to.
+            let migratedStaleStatus = false;
+            messages.forEach((m, idx) => {
+              if (m.direction !== "in") return;
+              const tid = String(m.envelope?.thread_id || "").trim();
+              const hasLaterOutReply = tid && (threadLastOutReplyIdx.get(tid) ?? -1) > idx;
+              if (!repliedMsgIds.has(m.id) && !hasLaterOutReply) return;
+              if (m.local_status === "draft_ready" || m.local_status === "policy_held" || m.draft) {
+                m.local_status = m.auto_replied ? "auto_replied" : "replied";
+                m.draft = null;
+                m.read = true;
+                if (
+                  typeof m.owner_note === "string" &&
+                  (m.owner_note.startsWith("CH 助理已完成") || m.owner_note.startsWith("🛡️ 放行拦截："))
+                ) {
+                  m.owner_note = "";
+                }
+                migratedStaleStatus = true;
+              }
+            });
+            if (migratedStaleStatus) {
+              void persistState();
             }
           }
           if (Array.isArray(raw.activity_log)) {
@@ -982,20 +1010,66 @@ export function createA2AEngine({
     if (messages.length > MAX_STORED_MESSAGES) {
       messages = messages.slice(-MAX_STORED_MESSAGES);
     }
+    const resolvedStatus =
+      source === "auto_assistant"
+        ? "auto_replied"
+        : source === "handoff_assistant"
+          ? "handed_off"
+          : "replied";
+
+    const resolveInboundOnReply = (m, isDirectTarget) => {
+      if (m.direction !== "in") return;
+      m.read = true;
+      m.draft = null;
+      if (isDirectTarget || m.local_status === "draft_ready" || m.local_status === "policy_held") {
+        if (m.local_status !== "blocked") {
+          m.local_status = resolvedStatus;
+        }
+        if (
+          source === "user" &&
+          typeof m.owner_note === "string" &&
+          (m.owner_note.startsWith("CH 助理已完成") || m.owner_note.startsWith("🛡️ 放行拦截："))
+        ) {
+          m.owner_note = "";
+        }
+      }
+      if (
+        isDirectTarget &&
+        m.handoff_thread &&
+        ["ready", "running", "waiting_input", "timed_out"].includes(String(m.handoff_thread.state || ""))
+      ) {
+        stopHandoffWatcher(m.id);
+        m.handoff_thread = {
+          ...m.handoff_thread,
+          state: source === "handoff_assistant" ? "auto_sent" : "replied",
+          sent_msg_id: envelope.id,
+          updated_at: nowIso,
+        };
+      }
+    };
+
     if (replyTo) {
       repliedMsgIds.add(replyTo);
       for (const m of messages) {
         if (m.id === replyTo) {
-          m.read = true;
-          m.draft = null;
-          if (m.handoff_thread && m.handoff_thread.state === "ready") {
-            m.handoff_thread = {
-              ...m.handoff_thread,
-              state: source === "handoff_assistant" ? "auto_sent" : "replied",
-              sent_msg_id: envelope.id,
-              updated_at: nowIso,
-            };
-          }
+          resolveInboundOnReply(m, true);
+        } else if (
+          source === "user" &&
+          kind === "reply" &&
+          envelope.thread_id &&
+          String(m.envelope?.thread_id || "") === envelope.thread_id &&
+          (m.local_status === "draft_ready" || m.local_status === "policy_held" || m.draft)
+        ) {
+          resolveInboundOnReply(m, false);
+        }
+      }
+    } else if (source === "user" && kind === "reply" && envelope.thread_id) {
+      for (const m of messages) {
+        if (
+          String(m.envelope?.thread_id || "") === envelope.thread_id &&
+          (m.local_status === "draft_ready" || m.local_status === "policy_held" || m.draft)
+        ) {
+          resolveInboundOnReply(m, false);
         }
       }
     }

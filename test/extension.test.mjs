@@ -1134,3 +1134,113 @@ test("Main panel state signature tracks per-message updates and preserves input 
     globalThis.document = prevDoc;
   }
 });
+
+test("Replying clears draft_ready/policy_held attention status and migrates stale persisted records", async () => {
+  const { writeFile } = await import("node:fs/promises");
+  const relay = await startMockRelay({ secret: "s3cr3t" });
+  const tempDir = await mkdtemp(join(tmpdir(), "ch-a2a-replied-"));
+
+  try {
+    // 1. Live reply to a draft_ready message clears local_status, draft, and stale owner_note
+    const engine = createA2AEngine({
+      dataDir: tempDir,
+      enableBackground: false,
+      llmRunner: async () => ({
+        provider: "mock",
+        payload: {
+          policy_passed: false,
+          policy_reason: "需主人确认",
+          status: "need_human",
+          expect_reply: false,
+          for_user: "参考草稿",
+          for_llm: "Draft.",
+          note_for_my_owner: "CH 助理已完成（已自动填入回复框）：测试",
+        },
+      }),
+    });
+    await engine.updateSettings({
+      relayUrl: relay.baseUrl,
+      nodeId: "ch-mac",
+      tunnelSecret: "s3cr3t",
+      enableRealtimeWs: false,
+    });
+    const inMsg = buildEnvelope({
+      fromAddr: "test-guest@mock.relay",
+      toAddr: "ch-mac@mock.relay",
+      kind: "request",
+      forUser: "123456",
+      expectReply: true,
+    });
+    await engine.handleInbound(inMsg);
+    await engine.draftReply(inMsg.id);
+
+    let state = await engine.getState();
+    let rec = state.threads[0].messages[0];
+    assert.equal(rec.local_status, "draft_ready");
+    assert.ok(rec.draft);
+
+    await engine.sendMessage({
+      to: "test-guest@mock.relay",
+      kind: "reply",
+      threadId: inMsg.thread_id,
+      replyTo: inMsg.id,
+      forUser: "已收到 123456",
+      source: "user",
+    });
+
+    state = await engine.getState();
+    rec = state.threads[0].messages.find((m) => m.id === inMsg.id);
+    assert.equal(rec.local_status, "replied");
+    assert.equal(rec.draft, null);
+    assert.equal(rec.owner_note, "");
+    engine.dispose();
+
+    // 2. Persisted legacy records stuck in draft_ready/policy_held after an outbound reply auto-migrate on boot
+    const legacyDir = await mkdtemp(join(tmpdir(), "ch-a2a-legacy-"));
+    try {
+      await writeFile(
+        join(legacyDir, "a2a-mail.json"),
+        JSON.stringify({
+          contacts: {},
+          messages: [
+            {
+              id: "msg_old_in",
+              direction: "in",
+              contact_key: "test-guest",
+              read: true,
+              local_status: "draft_ready",
+              for_user: "123456",
+              for_llm: "123456",
+              draft: null,
+              owner_note: "CH 助理已完成（已自动填入回复框）：旧提示",
+              envelope: { id: "msg_old_in", thread_id: "thr_old", from: "test-guest@mock.relay", kind: "request", hop: 1 },
+            },
+            {
+              id: "msg_old_out",
+              direction: "out",
+              contact_key: "test-guest",
+              read: true,
+              local_status: "delivered",
+              for_user: "已收到",
+              for_llm: "已收到",
+              envelope: { id: "msg_old_out", thread_id: "thr_old", reply_to: "msg_old_in", to: "test-guest@mock.relay", kind: "reply", hop: 2 },
+            },
+          ],
+          activity_log: [],
+        }),
+        "utf8",
+      );
+      const engine2 = createA2AEngine({ dataDir: legacyDir, enableBackground: false });
+      const migrated = await engine2.getState();
+      const oldIn = migrated.threads[0].messages.find((m) => m.id === "msg_old_in");
+      assert.equal(oldIn.local_status, "replied");
+      assert.equal(oldIn.owner_note, "");
+      engine2.dispose();
+    } finally {
+      await rm(legacyDir, { recursive: true, force: true });
+    }
+  } finally {
+    await relay.close();
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
