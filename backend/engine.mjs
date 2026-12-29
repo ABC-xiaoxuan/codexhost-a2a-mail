@@ -294,6 +294,7 @@ export function createA2AEngine({
   const repliedMsgIds = new Set();
   const inflightAutoReply = new Set();
   const handoffWatchers = new Map(); // msgId -> { timer, stopped, attempts }
+  const inflightHandoffSync = new Map(); // msgId -> Promise<{ tid, outcome }>
 
   let lastSyncAt = "";
   let lastSyncError = "";
@@ -1362,9 +1363,11 @@ export function createA2AEngine({
       return { done: true, state: "ready", draft, handoff_thread: { ...ht } };
     }
 
-    if (["failed", "cancelled", "canceled", "error", "aborted"].includes(status)) {
+    const failStatuses = new Set(["failed", "cancelled", "canceled", "error", "aborted"]);
+    if (failStatuses.has(status) || failStatuses.has(turnStatus)) {
+      const badStatus = failStatuses.has(status) ? status : turnStatus;
       ht.state = "failed";
-      ht.error = `CH 助理会话未完成（状态：${status}）`;
+      ht.error = `CH 助理会话未完成（状态：${badStatus}）`;
       ht.updated_at = nowIso;
       target.owner_note = ht.error;
       await persistState();
@@ -1376,6 +1379,33 @@ export function createA2AEngine({
     return { done: false, state: "running", handoff_thread: { ...ht } };
   }
 
+  async function runSerializedHandoffSync(msgId, { allowAutoSend = true } = {}) {
+    const existing = inflightHandoffSync.get(msgId);
+    if (existing) return existing;
+
+    const task = (async () => {
+      const target = messages.find((m) => m.id === msgId);
+      if (!target) {
+        throw new Error(`未找到邮件：${msgId}`);
+      }
+      const tid = String(target.handoff_thread?.thread_id || "").trim();
+      if (!tid) {
+        throw new Error("该邮件尚未关联 CodexHost 助理会话");
+      }
+      const snapshot = await readCodexhostThread(tid);
+      const outcome = await applyHandoffSnapshot(target, snapshot, { allowAutoSend });
+      if (outcome.done) {
+        stopHandoffWatcher(msgId);
+      }
+      return { tid, outcome };
+    })().finally(() => {
+      inflightHandoffSync.delete(msgId);
+    });
+
+    inflightHandoffSync.set(msgId, task);
+    return task;
+  }
+
   function startHandoffWatcher(msgId) {
     if (disposed || !msgId || handoffWatchers.has(msgId)) return;
     const entry = { timer: null, stopped: false, attempts: 0 };
@@ -1384,6 +1414,17 @@ export function createA2AEngine({
     const scheduleNext = () => {
       if (disposed || entry.stopped) return;
       if (entry.attempts >= 80) {
+        const target = messages.find((m) => m.id === msgId);
+        if (
+          target?.handoff_thread &&
+          (target.handoff_thread.state === "running" || target.handoff_thread.state === "waiting_input")
+        ) {
+          target.handoff_thread.state = "timed_out";
+          target.handoff_thread.error = "已超过自动轮询等待时长，若助理已完成请点击「拉取助理回答」";
+          target.handoff_thread.updated_at = utcNowIso();
+          target.owner_note = target.handoff_thread.error;
+          void persistState();
+        }
         stopHandoffWatcher(msgId);
         return;
       }
@@ -1403,10 +1444,8 @@ export function createA2AEngine({
           return;
         }
         try {
-          const snapshot = await readCodexhostThread(tid);
-          const outcome = await applyHandoffSnapshot(target, snapshot, { allowAutoSend: true });
+          const { outcome } = await runSerializedHandoffSync(msgId, { allowAutoSend: true });
           if (outcome.done) {
-            stopHandoffWatcher(msgId);
             return;
           }
         } catch {
@@ -1414,6 +1453,7 @@ export function createA2AEngine({
         }
         scheduleNext();
       }, delay);
+      entry.timer.unref?.();
     };
 
     scheduleNext();
@@ -1421,19 +1461,8 @@ export function createA2AEngine({
 
   async function syncHandoffResult(msgId, { allowAutoSend = true } = {}) {
     await ensureReady();
-    const target = messages.find((m) => m.id === msgId);
-    if (!target) {
-      throw new Error(`未找到邮件：${msgId}`);
-    }
-    const tid = String(target.handoff_thread?.thread_id || "").trim();
-    if (!tid) {
-      throw new Error("该邮件尚未关联 CodexHost 助理会话");
-    }
-    const snapshot = await readCodexhostThread(tid);
-    const outcome = await applyHandoffSnapshot(target, snapshot, { allowAutoSend });
-    if (outcome.done) {
-      stopHandoffWatcher(msgId);
-    } else if (!handoffWatchers.has(msgId)) {
+    const { tid, outcome } = await runSerializedHandoffSync(msgId, { allowAutoSend });
+    if (!outcome.done && !handoffWatchers.has(msgId)) {
       startHandoffWatcher(msgId);
     }
     return { ok: true, msg_id: msgId, thread_id: tid, ...outcome };
@@ -1577,7 +1606,17 @@ export function createA2AEngine({
     const tid = String(threadId || "").trim();
     if (!tid) return { ok: false, deleted: 0 };
     const before = messages.length;
-    messages = messages.filter((m) => String(m.envelope?.thread_id || "") !== tid);
+    const removedIds = [];
+    messages = messages.filter((m) => {
+      if (String(m.envelope?.thread_id || "") === tid) {
+        removedIds.push(m.id);
+        return false;
+      }
+      return true;
+    });
+    for (const id of removedIds) {
+      stopHandoffWatcher(id);
+    }
     const deleted = before - messages.length;
     if (deleted > 0) {
       await persistState();

@@ -87,6 +87,38 @@ function threadHasAttention(thread) {
   );
 }
 
+export function computeStateSignature(state) {
+  if (!state || typeof state !== "object") return "";
+  const threadsSig = (state.threads || []).map((t) => {
+    const msgsSig = (t.messages || [])
+      .map(
+        (m) =>
+          `${m.id}:${m.local_status || ""}:${m.read ? 1 : 0}:${m.draft?.generated_at || ""}:${m.handoff_thread?.state || ""}:${m.handoff_thread?.updated_at || ""}:${m.handoff_thread?.sent_msg_id || ""}`,
+      )
+      .join(",");
+    return `${t.thread_id}:${t.unread_count || 0}:${t.message_count || 0}:${msgsSig}`;
+  });
+  const contactsSig = (state.contacts || []).map(
+    (c) => `${c.contact_key}:${c.reply_mode || ""}:${c.allow_rule || ""}:${c.last_seen_at || ""}`,
+  );
+  const topAct = state.activity_log?.[0];
+  return JSON.stringify({
+    configured: state.configured,
+    selfNode: state.self_node,
+    relayUrl: state.relay_url,
+    wsStatus: state.ws?.status,
+    wsEnabled: state.ws?.enabled,
+    unread: state.unread_count,
+    lastSyncAt: state.last_sync_at,
+    lastSyncErr: state.last_sync_error,
+    threadsSig,
+    contactsSig,
+    actCount: state.activity_log?.length || 0,
+    topActId: topAct?.id || "",
+    topActTs: topAct?.ts || "",
+  });
+}
+
 export function renderMainPanel(container, signal, shared) {
   let locale = normalizeLocale(shared.getLocale?.());
   let colorScheme = shared.getColorScheme?.() || "";
@@ -724,10 +756,12 @@ export function renderMainPanel(container, signal, shared) {
 
   async function handleSaveAllowRule(contactKey, ruleText) {
     const isZh = locale === "zh";
+    const cleaned = String(ruleText || "").trim();
     updatingContact = contactKey;
     render(true);
     try {
-      await shared.invoke("updateContact", { contactKey, allow_rule: String(ruleText || "").trim() });
+      await shared.invoke("updateContact", { contactKey, allow_rule: cleaned });
+      ruleDrafts.set(contactKey, cleaned);
       await shared.refreshState();
       showToast(
         isZh ? `已保存 ${contactKey} 的自动放行标准` : `Saved allow rule for ${contactKey}`,
@@ -1098,24 +1132,27 @@ export function renderMainPanel(container, signal, shared) {
       ]);
     }
 
-    const q = inboxSearch.trim().toLowerCase();
-    const filteredThreads = allThreads.filter((t) => {
-      if (inboxFilter === "unread" && !(t.unread_count > 0)) return false;
-      if (inboxFilter === "held" && !threadHasAttention(t)) return false;
-      if (q) {
-        const hay = [
-          t.peer_key,
-          t.peer_address,
-          t.last_preview,
-          ...(t.messages || []).map((m) => m.for_user || ""),
-        ]
-          .join(" ")
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
+    const filterThreads = () => {
+      const q = inboxSearch.trim().toLowerCase();
+      return allThreads.filter((t) => {
+        if (inboxFilter === "unread" && !(t.unread_count > 0)) return false;
+        if (inboxFilter === "held" && !threadHasAttention(t)) return false;
+        if (q) {
+          const hay = [
+            t.peer_key,
+            t.peer_address,
+            t.last_preview,
+            ...(t.messages || []).map((m) => m.for_user || ""),
+          ]
+            .join(" ")
+            .toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+    };
 
+    const filteredThreads = filterThreads();
     const unreadCount = allThreads.filter((t) => t.unread_count > 0).length;
     const heldCount = allThreads.filter((t) => threadHasAttention(t)).length;
     const onlinePeers = buildOnlinePeerSet();
@@ -1133,6 +1170,54 @@ export function renderMainPanel(container, signal, shared) {
       void shared.invoke("markThreadRead", { threadId: activeThread.thread_id }).then(() => shared.refreshState());
     }
 
+    const buildThreadListItems = (list) =>
+      list.length === 0
+        ? [
+            el("div", {
+              class: "cx-a2a-muted-sm",
+              style: "padding: 20px 8px; text-align: center;",
+              text: isZh ? "没有匹配的线程" : "No matching threads",
+            }),
+          ]
+        : list.map((t) => {
+            const active = t.thread_id === activeThread?.thread_id;
+            const isHeld = threadHasAttention(t);
+            const isOnline = onlinePeers.has(String(t.peer_key || "").toLowerCase());
+            return el(
+              "button",
+              {
+                type: "button",
+                class: `cx-a2a-thread-item ${active ? "is-active" : ""}`,
+                onClick: () => {
+                  selectedThreadId = t.thread_id;
+                  mobileShowDetail = true;
+                  handoffMsgId = "";
+                  render(true);
+                },
+              },
+              [
+                renderPeerAvatar(t.peer_key, isOnline),
+                el("div", { class: "cx-a2a-thread-content" }, [
+                  el("div", { class: "cx-a2a-thread-top" }, [
+                    el("strong", { class: "cx-a2a-ellipsis", text: t.peer_key }),
+                    t.unread_count > 0
+                      ? el("span", { class: "cx-a2a-pill cx-a2a-pill-warn", text: isZh ? `${t.unread_count} 新` : `${t.unread_count}` })
+                      : isHeld
+                        ? el("span", { class: "cx-a2a-pill cx-a2a-pill-danger", text: isZh ? "待审" : "Review" })
+                        : null,
+                  ]),
+                  el("div", { class: "cx-a2a-thread-preview", text: t.last_preview || (isZh ? "（无摘要）" : "(No preview)") }),
+                  el("div", { class: "cx-a2a-thread-meta" }, [
+                    el("span", { text: `${kinds[t.last_kind] || t.last_kind} · ${t.message_count} ${isZh ? "条" : "msg"}` }),
+                    el("span", { text: formatRelativeTime(t.last_at, locale) }),
+                  ]),
+                ]),
+              ],
+            );
+          });
+
+    const threadListEl = el("div", { class: "cx-a2a-thread-list" }, buildThreadListItems(filteredThreads));
+
     const railEl = el("div", { class: "cx-a2a-inbox-rail" }, [
       el("div", { class: "cx-a2a-search-wrap" }, [
         createIcon("search", 13),
@@ -1143,7 +1228,8 @@ export function renderMainPanel(container, signal, shared) {
           placeholder: isZh ? "搜索节点或消息正文…" : "Search peer or message…",
           onInput: (ev) => {
             inboxSearch = ev.target.value;
-            render(true);
+            threadListEl.replaceChildren(...buildThreadListItems(filterThreads()));
+            lastRenderDigest = computeDigest(state);
           },
         }),
       ]),
@@ -1176,54 +1262,7 @@ export function renderMainPanel(container, signal, shared) {
           },
         }),
       ]),
-      el(
-        "div",
-        { class: "cx-a2a-thread-list" },
-        filteredThreads.length === 0
-          ? [
-              el("div", {
-                class: "cx-a2a-muted-sm",
-                style: "padding: 20px 8px; text-align: center;",
-                text: isZh ? "没有匹配的线程" : "No matching threads",
-              }),
-            ]
-          : filteredThreads.map((t) => {
-              const active = t.thread_id === activeThread?.thread_id;
-              const isHeld = threadHasAttention(t);
-              const isOnline = onlinePeers.has(String(t.peer_key || "").toLowerCase());
-              return el(
-                "button",
-                {
-                  type: "button",
-                  class: `cx-a2a-thread-item ${active ? "is-active" : ""}`,
-                  onClick: () => {
-                    selectedThreadId = t.thread_id;
-                    mobileShowDetail = true;
-                    handoffMsgId = "";
-                    render(true);
-                  },
-                },
-                [
-                  renderPeerAvatar(t.peer_key, isOnline),
-                  el("div", { class: "cx-a2a-thread-content" }, [
-                    el("div", { class: "cx-a2a-thread-top" }, [
-                      el("strong", { class: "cx-a2a-ellipsis", text: t.peer_key }),
-                      t.unread_count > 0
-                        ? el("span", { class: "cx-a2a-pill cx-a2a-pill-warn", text: isZh ? `${t.unread_count} 新` : `${t.unread_count}` })
-                        : isHeld
-                          ? el("span", { class: "cx-a2a-pill cx-a2a-pill-danger", text: isZh ? "待审" : "Review" })
-                          : null,
-                    ]),
-                    el("div", { class: "cx-a2a-thread-preview", text: t.last_preview || (isZh ? "（无摘要）" : "(No preview)") }),
-                    el("div", { class: "cx-a2a-thread-meta" }, [
-                      el("span", { text: `${kinds[t.last_kind] || t.last_kind} · ${t.message_count} ${isZh ? "条" : "msg"}` }),
-                      el("span", { text: formatRelativeTime(t.last_at, locale) }),
-                    ]),
-                  ]),
-                ],
-              );
-            }),
-      ),
+      threadListEl,
     ]);
 
     const lastInMsg = [...(activeThread.messages || [])].reverse().find((m) => m.direction === "in") || null;
@@ -1456,6 +1495,27 @@ export function renderMainPanel(container, signal, shared) {
               disabled: Boolean(syncingHandoffMsgId),
               onClick: () => void handleSyncHandoffResult(m.id, activeThread),
             }, [createIcon("refresh", 12), el("span", { text: isSyncingThis ? (isZh ? "拉取中…" : "Syncing…") : isZh ? "拉取助理回答" : "Pull Reply" })]),
+          ]);
+        }
+
+        if (st === "timed_out") {
+          return el("div", { class: "cx-a2a-handoff-callout is-warn" }, [
+            el("div", { class: "cx-a2a-row-gap" }, [
+              createIcon("bot", 14),
+              el("span", {
+                text:
+                  ht.error ||
+                  (isZh
+                    ? `CH 助理 (${htid.slice(0, 8)}…) 自动轮询已暂停，若已完成请点击拉取`
+                    : `CH agent (${htid.slice(0, 8)}…) auto-polling paused — click to pull reply`),
+              }),
+            ]),
+            el("button", {
+              type: "button",
+              class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
+              disabled: Boolean(syncingHandoffMsgId),
+              onClick: () => void handleSyncHandoffResult(m.id, activeThread),
+            }, [createIcon("refresh", 12), el("span", { text: isSyncingThis ? (isZh ? "拉取中…" : "Pulling…") : isZh ? "拉取助理回答" : "Pull Reply" })]),
           ]);
         }
 
@@ -1905,8 +1965,36 @@ export function renderMainPanel(container, signal, shared) {
       intro,
       ...contacts.map((c) => {
         const ck = c.contact_key;
+        const savedRule = String(c.allow_rule || "").trim();
         const currentRule = ruleDrafts.has(ck) ? ruleDrafts.get(ck) : c.allow_rule || "";
-        const dirty = currentRule.trim() !== String(c.allow_rule || "").trim();
+        const dirty = currentRule.trim() !== savedRule;
+        const saveBtnLabel = el("span", {
+          text:
+            updatingContact === ck
+              ? isZh
+                ? "保存中…"
+                : "Saving…"
+              : dirty
+                ? isZh
+                  ? "保存放行标准"
+                  : "Save Allow Rule"
+                : isZh
+                  ? "已保存"
+                  : "Saved",
+        });
+        const saveBtn = el(
+          "button",
+          {
+            type: "button",
+            class: `cx-a2a-btn cx-a2a-btn-xs ${dirty ? "cx-a2a-btn-primary" : "cx-a2a-btn-ghost"}`,
+            disabled: updatingContact === ck || !dirty,
+            onClick: () => {
+              const latest = ruleDrafts.has(ck) ? ruleDrafts.get(ck) : c.allow_rule || "";
+              void handleSaveAllowRule(ck, latest);
+            },
+          },
+          [createIcon("check", 12), saveBtnLabel],
+        );
 
         return el("div", { class: "cx-a2a-contact-card" }, [
           el("div", { class: "cx-a2a-contact-head" }, [
@@ -1959,33 +2047,24 @@ export function renderMainPanel(container, signal, shared) {
                     ? "留空则用默认保守标准（仅礼貌打招呼/确认收到；涉及隐私、日程承诺、文件、决策一律拦截转你）"
                     : "Leave blank for conservative default (greetings/acks only)",
                   onInput: (ev) => {
-                    ruleDrafts.set(ck, ev.target.value);
+                    const nextVal = ev.target.value;
+                    ruleDrafts.set(ck, nextVal);
+                    const nextDirty = nextVal.trim() !== savedRule;
+                    const busy = updatingContact === ck;
+                    saveBtn.disabled = busy || !nextDirty;
+                    saveBtn.className = `cx-a2a-btn cx-a2a-btn-xs ${nextDirty ? "cx-a2a-btn-primary" : "cx-a2a-btn-ghost"}`;
+                    if (!busy) {
+                      saveBtnLabel.textContent = nextDirty
+                        ? isZh
+                          ? "保存放行标准"
+                          : "Save Allow Rule"
+                        : isZh
+                          ? "已保存"
+                          : "Saved";
+                    }
                   },
                 }),
-                el("div", { class: "cx-a2a-rule-foot" }, [
-                  el("button", {
-                    type: "button",
-                    class: `cx-a2a-btn cx-a2a-btn-xs ${dirty ? "cx-a2a-btn-primary" : "cx-a2a-btn-ghost"}`,
-                    disabled: updatingContact === ck || !dirty,
-                    onClick: () => handleSaveAllowRule(ck, currentRule),
-                  }, [
-                    createIcon("check", 12),
-                    el("span", {
-                      text:
-                        updatingContact === ck
-                          ? isZh
-                            ? "保存中…"
-                            : "Saving…"
-                          : dirty
-                            ? isZh
-                              ? "保存放行标准"
-                              : "Save Allow Rule"
-                            : isZh
-                              ? "已保存"
-                              : "Saved",
-                    }),
-                  ]),
-                ]),
+                el("div", { class: "cx-a2a-rule-foot" }, [saveBtn]),
               ])
             : null,
         ]);
@@ -2112,18 +2191,7 @@ export function renderMainPanel(container, signal, shared) {
       inboxSearch,
       inboxFilter,
       activityFilter,
-      configured: state?.configured,
-      selfNode: state?.self_node,
-      relayUrl: state?.relay_url,
-      wsStatus: state?.ws?.status,
-      wsEnabled: state?.ws?.enabled,
-      unread: state?.unread_count,
-      lastSyncAt: state?.last_sync_at,
-      lastSyncErr: state?.last_sync_error,
-      threadCount: state?.threads?.length || 0,
-      msgCount: (state?.threads || []).reduce((acc, t) => acc + (t.message_count || 0), 0),
-      contactCount: state?.contacts?.length || 0,
-      actCount: state?.activity_log?.length || 0,
+      stateSig: computeStateSignature(state),
       peersCount: peers.length,
       peersLoading,
       enginesCount: engines.length,

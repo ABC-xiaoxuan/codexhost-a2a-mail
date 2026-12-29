@@ -740,3 +740,397 @@ test("Closed-loop handoff parses replies, auto-fills drafts by default, and auto
     await rm(tempDir, { recursive: true, force: true });
   }
 });
+
+test("Handoff sync serializes concurrent auto-send calls and catches turn.status failure", async () => {
+  const relay = await startMockRelay({ secret: "s3cr3t" });
+  const tempDir = await mkdtemp(join(tmpdir(), "ch-a2a-race-"));
+  let readCalls = 0;
+
+  const engine = createA2AEngine({
+    dataDir: tempDir,
+    enableBackground: false,
+    handoffPollMs: 5_000,
+    delegateRunner: async (req) => ({
+      threadId: req.autoSend ? "thr-race-1" : "thr-fail-2",
+    }),
+    threadReader: async (tid) => {
+      readCalls += 1;
+      await new Promise((r) => setTimeout(r, 30));
+      if (tid === "thr-fail-2") {
+        return { threadId: tid, status: "idle", turn: { status: "failed" }, pendingQuestions: [], result: { text: "" } };
+      }
+      return {
+        threadId: tid,
+        status: "completed",
+        turn: { status: "completed" },
+        pendingQuestions: [],
+        result: {
+          availability: "available",
+          text: '<A2A_REPLY_JSON>{"for_user":"只发一次","for_llm":"Sent once","expect_reply":false}</A2A_REPLY_JSON>',
+        },
+      };
+    },
+  });
+
+  try {
+    await engine.updateSettings({
+      relayUrl: relay.baseUrl,
+      nodeId: "ch-mac",
+      tunnelSecret: "s3cr3t",
+      enableRealtimeWs: false,
+    });
+
+    const inA = buildEnvelope({
+      fromAddr: "alice@mock.relay",
+      toAddr: "ch-mac@mock.relay",
+      kind: "request",
+      forUser: "并发测试",
+      expectReply: true,
+    });
+    await engine.handleInbound(inA);
+    await engine.launchHandoffThread(inA.id, "", { harness: "antigravity", autoSend: true });
+
+    const [r1, r2] = await Promise.all([
+      engine.syncHandoffResult(inA.id),
+      engine.syncHandoffResult(inA.id),
+    ]);
+    assert.equal(r1.state, "auto_sent");
+    assert.equal(r2.state, "auto_sent");
+    assert.equal(readCalls, 1, "concurrent syncs must share one in-flight task");
+    assert.equal(relay.sent.length, 1, "must never double-send auto reply");
+
+    const inB = buildEnvelope({
+      fromAddr: "alice@mock.relay",
+      toAddr: "ch-mac@mock.relay",
+      kind: "request",
+      forUser: "子轮次失败测试",
+      expectReply: true,
+    });
+    await engine.handleInbound(inB);
+    await engine.launchHandoffThread(inB.id, "", { harness: "antigravity", autoSend: false });
+    const failRes = await engine.syncHandoffResult(inB.id);
+    assert.equal(failRes.state, "failed");
+    assert.equal(failRes.done, true);
+  } finally {
+    engine.dispose();
+    await relay.close();
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("Self-hosted relay enforces a2a_policy=allowlist when node has no allow_from", async () => {
+  const { spawn } = await import("node:child_process");
+  const { writeFile } = await import("node:fs/promises");
+  const { createServer: createNetServer } = await import("node:net");
+  const { dirname } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+
+  const tempDir = await mkdtemp(join(tmpdir(), "ch-a2a-relay-srv-"));
+  const cfgPath = join(tempDir, "relay_server.json");
+  const stateDir = join(tempDir, "state");
+  await writeFile(
+    cfgPath,
+    JSON.stringify({
+      relay_host: "relay.test",
+      a2a_policy: "allowlist",
+      nodes: {
+        "ch-mac": { secret: "sec-mac" },
+        "alice-no-list": { secret: "sec-alice" },
+        "bob-allowed": { secret: "sec-bob", allow_from: ["ch-mac"] },
+      },
+    }),
+    "utf8",
+  );
+
+  // Pick a free local port
+  const port = await new Promise((resolve, reject) => {
+    const srv = createNetServer();
+    srv.listen(0, "127.0.0.1", () => {
+      const p = srv.address().port;
+      srv.close(() => resolve(p));
+    });
+    srv.on("error", reject);
+  });
+
+  const rootDir = dirname(dirname(fileURLToPath(import.meta.url)));
+  const child = spawn(process.execPath, [join(rootDir, "relay-server", "server.mjs")], {
+    env: {
+      ...process.env,
+      A2A_RELAY_HOST: "127.0.0.1",
+      A2A_RELAY_PORT: String(port),
+      A2A_RELAY_CONFIG: cfgPath,
+      A2A_RELAY_DATA_DIR: stateDir,
+    },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+
+  try {
+    const base = `http://127.0.0.1:${port}`;
+    let ready = false;
+    for (let i = 0; i < 30; i += 1) {
+      try {
+        const res = await fetch(`${base}/healthz`);
+        if (res.ok) {
+          const j = await res.json();
+          assert.equal(j.status, "ok");
+          assert.equal(j.role, "a2a_relay_server");
+          ready = true;
+          break;
+        }
+      } catch {
+        // waiting for startup
+      }
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    assert.equal(ready, true, "relay server failed to start");
+
+    const headers = {
+      "Content-Type": "application/json",
+      "X-Swarmunity-Node": "ch-mac",
+      "X-Swarmunity-Secret": "sec-mac",
+    };
+
+    const denied = await fetch(`${base}/relay/a2a/send`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ to: "alice-no-list", kind: "notify", audience: { for_user: "hi" } }),
+    });
+    assert.equal(denied.status, 403);
+    const deniedJson = await denied.json();
+    assert.equal(deniedJson.code, "policy_denied");
+
+    const allowed = await fetch(`${base}/relay/a2a/send`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ to: "bob-allowed", kind: "notify", audience: { for_user: "hi" } }),
+    });
+    assert.equal(allowed.status, 200);
+  } finally {
+    child.kill("SIGTERM");
+    await new Promise((r) => setTimeout(r, 60));
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("Main panel state signature tracks per-message updates and preserves input focus/rule edits", async () => {
+  const { computeStateSignature, renderMainPanel } = await import("../shared/panel.mjs");
+
+  const fullActs = Array.from({ length: 120 }, (_, i) => ({ id: `act_${i}`, ts: "2026-12-29T00:00:00Z" }));
+  const baseState = {
+    configured: true,
+    self_node: "ch-mac",
+    relay_url: "https://relay.test",
+    ws: { enabled: true, status: "connected" },
+    unread_count: 0,
+    last_sync_at: "2026-12-29T00:00:00Z",
+    last_sync_error: "",
+    threads: [
+      {
+        thread_id: "thr_1",
+        peer_key: "alice",
+        peer_address: "alice@relay.test",
+        unread_count: 0,
+        message_count: 1,
+        last_at: "2026-12-29T00:00:00Z",
+        last_preview: "hello world",
+        last_kind: "request",
+        last_hop: 1,
+        max_hops: 6,
+        contact: { contact_key: "alice", node_id: "alice", address: "alice@relay.test", reply_mode: "manual", allow_rule: "" },
+        messages: [
+          {
+            id: "m1",
+            direction: "in",
+            contact_key: "alice",
+            local_status: "handed_off",
+            read: true,
+            for_user: "hello world",
+            for_llm: "hello world",
+            has_explicit_for_user: true,
+            envelope: { id: "m1", thread_id: "thr_1", from: "alice@relay.test", kind: "request", hop: 1 },
+            handoff_thread: { thread_id: "ch_1", state: "running", updated_at: "2026-12-29T00:00:01Z" },
+          },
+        ],
+      },
+      {
+        thread_id: "thr_2",
+        peer_key: "bob",
+        peer_address: "bob@relay.test",
+        unread_count: 0,
+        message_count: 1,
+        last_at: "2026-12-29T00:00:00Z",
+        last_preview: "other topic",
+        last_kind: "notify",
+        last_hop: 1,
+        max_hops: 6,
+        contact: null,
+        messages: [
+          {
+            id: "m2",
+            direction: "in",
+            contact_key: "bob",
+            local_status: "received",
+            read: true,
+            for_user: "other topic",
+            for_llm: "other topic",
+            has_explicit_for_user: true,
+            envelope: { id: "m2", thread_id: "thr_2", from: "bob@relay.test", kind: "notify", hop: 1 },
+          },
+        ],
+      },
+    ],
+    contacts: [
+      {
+        contact_key: "alice",
+        node_id: "alice",
+        address: "alice@relay.test",
+        reply_mode: "auto_readonly",
+        received_count: 2,
+        last_seen_at: "2026-12-29T00:00:00Z",
+        allow_rule: "",
+      },
+    ],
+    activity_log: fullActs,
+  };
+
+  // 1. State signature MUST change when handoff_thread.state changes even with capped 120 activity_log
+  const sig1 = computeStateSignature(baseState);
+  const nextState = structuredClone(baseState);
+  nextState.threads[0].messages[0].handoff_thread.state = "waiting_input";
+  nextState.threads[0].messages[0].handoff_thread.updated_at = "2026-12-29T00:00:05Z";
+  assert.notEqual(sig1, computeStateSignature(nextState));
+
+  // 2. Minimal DOM shim to verify search input isn't destroyed on typing & contact allow_rule saves typed text
+  class FakeNode {
+    constructor(tag) {
+      this.tagName = String(tag).toUpperCase();
+      this.className = "";
+      this.textContent = "";
+      this.value = "";
+      this.disabled = false;
+      this.checked = false;
+      this.style = {};
+      this.attributes = new Map();
+      this.listeners = new Map();
+      this.children = [];
+      this.parentNode = null;
+    }
+    setAttribute(k, v) {
+      this.attributes.set(k, String(v));
+      if (k === "class") this.className = String(v);
+    }
+    addEventListener(type, fn) {
+      const list = this.listeners.get(type) || [];
+      list.push(fn);
+      this.listeners.set(type, list);
+    }
+    dispatch(type, ev = {}) {
+      for (const fn of this.listeners.get(type) || []) {
+        fn({ target: this, preventDefault() {}, ...ev });
+      }
+    }
+    appendChild(child) {
+      child.parentNode = this;
+      this.children.push(child);
+      return child;
+    }
+    replaceChildren(...nodes) {
+      this.children = [];
+      for (const n of nodes) {
+        if (n) this.appendChild(n);
+      }
+    }
+    contains(target) {
+      if (this === target) return true;
+      return this.children.some((c) => typeof c.contains === "function" && c.contains(target));
+    }
+    find(pred) {
+      if (pred(this)) return this;
+      for (const c of this.children) {
+        if (typeof c.find === "function") {
+          const hit = c.find(pred);
+          if (hit) return hit;
+        }
+      }
+      return null;
+    }
+    findAll(pred, out = []) {
+      if (pred(this)) out.push(this);
+      for (const c of this.children) {
+        if (typeof c.findAll === "function") c.findAll(pred, out);
+      }
+      return out;
+    }
+  }
+
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    activeElement: null,
+    createElement: (tag) => new FakeNode(tag),
+    createElementNS: (_ns, tag) => new FakeNode(tag),
+    createTextNode: (txt) => Object.assign(new FakeNode("#text"), { textContent: String(txt) }),
+  };
+
+  let stop = null;
+  try {
+    const rootHost = new FakeNode("div");
+    const savedCalls = [];
+    const controller = new AbortController();
+    stop = renderMainPanel(rootHost, controller.signal, {
+      getLocale: () => "zh-CN",
+      getColorScheme: () => "",
+      getState: () => baseState,
+      getSettings: () => ({}),
+      refreshState: async () => baseState,
+      invoke: async (method, params) => {
+        if (method === "updateContact") savedCalls.push(params);
+        if (method === "listPeers") return { ok: true, peers: [] };
+        if (method === "probeEngines") return { ok: true, engines: [] };
+        return { ok: true };
+      },
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Search input must keep exact DOM node reference while filtering thread list
+    const searchInput = rootHost.find((n) => n.className.includes("cx-a2a-search-input"));
+    assert.ok(searchInput);
+    searchInput.value = "bob";
+    searchInput.dispatch("input");
+    assert.equal(
+      rootHost.find((n) => n.className.includes("cx-a2a-search-input")),
+      searchInput,
+      "search input must not be remounted on input",
+    );
+    const itemsAfterSearch = rootHost.findAll((n) => n.className.includes("cx-a2a-thread-item"));
+    assert.equal(itemsAfterSearch.length, 1);
+
+    // Switch to Contacts tab, type custom allow_rule, verify save button enables & sends latest text
+    const contactsTab = rootHost.find(
+      (n) =>
+        n.tagName === "BUTTON" &&
+        n.className.split(/\s+/).includes("cx-a2a-tab") &&
+        n.find((c) => c.textContent === "联系人策略"),
+    );
+    assert.ok(contactsTab);
+    contactsTab.dispatch("click");
+
+    const ruleTextarea = rootHost.find((n) => n.tagName === "TEXTAREA");
+    const ruleFoot = rootHost.find((n) => n.className.includes("cx-a2a-rule-foot"));
+    const saveBtn = ruleFoot.find((n) => n.tagName === "BUTTON");
+    assert.equal(saveBtn.disabled, true);
+
+    ruleTextarea.value = "仅允许回复项目版本号";
+    ruleTextarea.dispatch("input");
+    assert.equal(saveBtn.disabled, false, "save button must unlock immediately on manual input");
+
+    saveBtn.dispatch("click");
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(savedCalls.length, 1);
+    assert.equal(savedCalls[0].contactKey, "alice");
+    assert.equal(savedCalls[0].allow_rule, "仅允许回复项目版本号");
+  } finally {
+    stop?.();
+    await new Promise((r) => setTimeout(r, 10));
+    globalThis.document = prevDoc;
+  }
+});

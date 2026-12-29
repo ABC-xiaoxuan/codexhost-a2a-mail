@@ -276,7 +276,10 @@ export function renderSidebarTab(container, context, shared) {
       node: state?.self_node,
       ws: state?.ws?.status,
       unread: state?.unread_count,
-      threads: (state?.threads || []).map((t) => `${t.thread_id}:${t.message_count}:${t.unread_count}`),
+      threads: (state?.threads || []).map((t) => {
+        const lastIn = [...(t.messages || [])].reverse().find((m) => m.direction === "in");
+        return `${t.thread_id}:${t.message_count}:${t.unread_count}:${lastIn?.local_status || ""}:${lastIn?.draft?.generated_at || ""}:${lastIn?.handoff_thread?.state || ""}:${lastIn?.handoff_thread?.updated_at || ""}`;
+      }),
       peersCount: peers.length,
       selectedThreadId,
       syncing,

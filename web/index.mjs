@@ -1,6 +1,5 @@
 import { PANEL_TITLE, RIGHT_TAB_DESC, RIGHT_TAB_TITLE, detectLocale } from "../shared/i18n.mjs";
 import { renderMainPanel } from "../shared/panel.mjs";
-import { fillActiveComposer } from "./composer.mjs";
 import { renderSidebarTab } from "./sidebar-tab.mjs";
 
 const POLL_ACTIVE_MS = 6_000;
@@ -20,17 +19,6 @@ function isSafeIconUrl(url) {
   } catch {
     return false;
   }
-}
-
-function detectWebColorScheme() {
-  if (typeof document === "undefined") return "";
-  if (
-    document.body?.hasAttribute?.("data-ds-dark-theme") ||
-    document.documentElement?.getAttribute?.("data-theme") === "dark"
-  ) {
-    return "dark";
-  }
-  return "light";
 }
 
 function renderUnreadTabIconDataUrl(unreadCount) {
@@ -231,10 +219,9 @@ export async function activate(api) {
     api,
     invoke,
     canFillComposer: false,
-    fillComposer: fillActiveComposer,
     openThread,
     getLocale: () => detectLocale(),
-    getColorScheme: () => detectWebColorScheme(),
+    getColorScheme: () => "",
     getState: () => state,
     getSettings: () => settings,
     getActiveCwd: () => activeCwd,

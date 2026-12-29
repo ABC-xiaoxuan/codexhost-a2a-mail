@@ -267,8 +267,8 @@ function verifyNodeAuth(nodeId, secret) {
 function checkAllowed(senderNode, targetNode) {
   const targetCfg = relayConfig.nodes.get(targetNode);
   if (!targetCfg) return false;
-  if (relayConfig.a2a_policy === "allowlist" && targetCfg.allow_from) {
-    return targetCfg.allow_from.has(senderNode);
+  if (relayConfig.a2a_policy === "allowlist") {
+    return Boolean(targetCfg.allow_from && targetCfg.allow_from.has(senderNode));
   }
   if (targetCfg.allow_from) {
     return targetCfg.allow_from.has(senderNode);
@@ -320,6 +320,7 @@ class WsConn {
     this.closed = false;
     this.fragOpcode = 0;
     this.fragChunks = [];
+    this.fragBytes = 0;
 
     socket.on("data", (chunk) => this._onData(chunk));
     socket.on("error", () => this._handleClosed());
@@ -458,14 +459,24 @@ class WsConn {
         } else {
           this.fragOpcode = opcode;
           this.fragChunks = [payload];
+          this.fragBytes = payload.length;
         }
       } else if (opcode === 0x0 && this.fragOpcode) {
+        this.fragBytes += payload.length;
+        if (this.fragBytes > MAX_WS_FRAME_BYTES) {
+          this.fragOpcode = 0;
+          this.fragChunks = [];
+          this.fragBytes = 0;
+          this.close(1009, "Message too large");
+          return;
+        }
         this.fragChunks.push(payload);
         if (fin) {
           const full = Buffer.concat(this.fragChunks);
           const op = this.fragOpcode;
           this.fragOpcode = 0;
           this.fragChunks = [];
+          this.fragBytes = 0;
           this._deliverPayload(op, full);
         }
       }
