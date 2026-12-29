@@ -134,6 +134,8 @@ export function renderMainPanel(container, signal, shared) {
   let peersLoading = false;
   let engines = [];
   let enginesLoading = false;
+  let bridgeInfo = null;
+  let bridgeBusy = false;
   let syncing = false;
   let testingConn = false;
   let sending = false;
@@ -171,6 +173,7 @@ export function renderMainPanel(container, signal, shared) {
     nodeId: "",
     tunnelSecret: "",
     enableRealtimeWs: true,
+    enableLocalBridge: true,
     loaded: false,
   };
 
@@ -224,6 +227,7 @@ export function renderMainPanel(container, signal, shared) {
     setupDraft.nodeId = String(s.nodeId || "");
     setupDraft.tunnelSecret = String(s.tunnelSecret || "");
     setupDraft.enableRealtimeWs = s.enableRealtimeWs === undefined ? true : Boolean(s.enableRealtimeWs);
+    setupDraft.enableLocalBridge = s.enableLocalBridge === undefined ? true : Boolean(s.enableLocalBridge);
     setupDraft.loaded = true;
   }
 
@@ -263,6 +267,60 @@ export function renderMainPanel(container, signal, shared) {
       engines = [];
     } finally {
       enginesLoading = false;
+      render(true);
+    }
+  }
+
+  async function loadBridgeInfo() {
+    try {
+      const res = await shared.invoke("getAgentBridgeInfo", {});
+      if (res && typeof res === "object") {
+        bridgeInfo = res;
+        render(true);
+      }
+    } catch {
+      // ignore if backend does not support bridge info
+    }
+  }
+
+  async function handleInstallAgentSkill() {
+    const isZh = locale === "zh";
+    if (bridgeBusy) return;
+    bridgeBusy = true;
+    render(true);
+    try {
+      const res = await shared.invoke("installAgentSkill", {});
+      if (res?.bridge) bridgeInfo = res.bridge;
+      else await loadBridgeInfo();
+      const count = Array.isArray(res?.paths) ? res.paths.length : 1;
+      showToast(
+        isZh
+          ? `已安装 AI 外联调用技能（共 ${count} 处目录），新开 CH 对话即可直接发/查外联信箱`
+          : `Installed AI agent skill (${count} target dir(s))`,
+        "ok",
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      bridgeBusy = false;
+      render(true);
+    }
+  }
+
+  async function handleUninstallAgentSkill() {
+    const isZh = locale === "zh";
+    if (bridgeBusy) return;
+    bridgeBusy = true;
+    render(true);
+    try {
+      const res = await shared.invoke("uninstallAgentSkill", {});
+      if (res?.bridge) bridgeInfo = res.bridge;
+      else await loadBridgeInfo();
+      showToast(isZh ? "已卸载 AI 外联调用技能" : "Uninstalled AI agent skill", "info");
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      bridgeBusy = false;
       render(true);
     }
   }
@@ -349,9 +407,11 @@ export function renderMainPanel(container, signal, shared) {
         nodeId: setupDraft.nodeId.trim(),
         tunnelSecret: setupDraft.tunnelSecret.trim(),
         enableRealtimeWs: setupDraft.enableRealtimeWs,
+        enableLocalBridge: setupDraft.enableLocalBridge,
       });
       setupExpanded = false;
       showToast(isZh ? "中继连接已保存，正在同步信箱…" : "Relay config saved", "ok");
+      void loadBridgeInfo();
       void handleSync();
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
@@ -934,15 +994,27 @@ export function renderMainPanel(container, signal, shared) {
         ]),
       ]),
       el("div", { class: "cx-a2a-setup-foot" }, [
-        el("label", { class: "cx-a2a-checkbox" }, [
-          el("input", {
-            type: "checkbox",
-            checked: setupDraft.enableRealtimeWs,
-            onChange: (ev) => {
-              setupDraft.enableRealtimeWs = ev.target.checked;
-            },
-          }),
-          el("span", { text: isZh ? "开启 WebSocket 实时推送（独立中继推荐）" : "Enable real-time WebSocket push" }),
+        el("div", { class: "cx-a2a-row-gap" }, [
+          el("label", { class: "cx-a2a-checkbox" }, [
+            el("input", {
+              type: "checkbox",
+              checked: setupDraft.enableRealtimeWs,
+              onChange: (ev) => {
+                setupDraft.enableRealtimeWs = ev.target.checked;
+              },
+            }),
+            el("span", { text: isZh ? "开启 WebSocket 实时推送（独立中继推荐）" : "Enable real-time WebSocket push" }),
+          ]),
+          el("label", { class: "cx-a2a-checkbox" }, [
+            el("input", {
+              type: "checkbox",
+              checked: setupDraft.enableLocalBridge,
+              onChange: (ev) => {
+                setupDraft.enableLocalBridge = ev.target.checked;
+              },
+            }),
+            el("span", { text: isZh ? "开启本地 AI 调用桥（仅限 127.0.0.1）" : "Enable local AI bridge (127.0.0.1 only)" }),
+          ]),
         ]),
         el("div", { class: "cx-a2a-row-gap" }, [
           state?.configured
@@ -981,6 +1053,82 @@ export function renderMainPanel(container, signal, shared) {
           disabled: enginesLoading,
           onClick: () => void loadEngines(),
         }, [createIcon("refresh", 12), el("span", { text: isZh ? "重新探测" : "Re-probe" })]),
+      ]),
+      el("div", { class: "cx-a2a-engine-bar" }, [
+        el("div", { class: "cx-a2a-row-gap" }, [
+          createIcon("bot", 13),
+          el("span", { class: "cx-a2a-muted-sm", text: isZh ? "AI 对话直连调用：" : "AI Chat Bridge:" }),
+          el("span", {
+            class: `cx-a2a-chip ${bridgeInfo?.running ? "cx-a2a-chip-ok" : ""}`,
+            title: bridgeInfo?.ctl_path || "",
+          }, [
+            el("span", { class: `cx-a2a-dot ${bridgeInfo?.running ? "cx-a2a-dot-ok" : "cx-a2a-dot-muted"}` }),
+            el("span", {
+              class: "cx-a2a-mono",
+              text: bridgeInfo?.running
+                ? isZh
+                  ? `127.0.0.1:${bridgeInfo.port}`
+                  : `127.0.0.1:${bridgeInfo.port}`
+                : isZh
+                  ? "未运行"
+                  : "Off",
+            }),
+          ]),
+          el("span", {
+            class: `cx-a2a-chip ${bridgeInfo?.skill?.installed ? "cx-a2a-chip-accent" : ""}`,
+            title: (bridgeInfo?.skill?.paths || []).join("\n") || bridgeInfo?.skill?.primary_path || "",
+            text: bridgeInfo?.skill?.installed
+              ? isZh
+                ? `技能已安装 (${bridgeInfo.skill.paths.length} 处)`
+                : `Skill installed (${bridgeInfo.skill.paths.length})`
+              : isZh
+                ? "技能未安装"
+                : "Skill not installed",
+          }),
+        ]),
+        el("div", { class: "cx-a2a-row-gap" }, [
+          bridgeInfo?.ctl_path
+            ? el("button", {
+                type: "button",
+                class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
+                onClick: () => {
+                  const sampleCmd = `node "${bridgeInfo.ctl_path}" status`;
+                  void copyTextFallback(sampleCmd).then((ok) => {
+                    if (ok) showToast(isZh ? "已复制本地调用命令" : "Copied CLI command", "ok");
+                  });
+                },
+              }, [createIcon("copy", 11), el("span", { text: isZh ? "复制命令" : "Copy CLI" })])
+            : null,
+          el("button", {
+            type: "button",
+            class: `cx-a2a-btn cx-a2a-btn-xs ${bridgeInfo?.skill?.installed ? "cx-a2a-btn-ghost" : "cx-a2a-btn-accent"}`,
+            disabled: bridgeBusy,
+            onClick: () => void handleInstallAgentSkill(),
+          }, [
+            createIcon("sparkle", 11),
+            el("span", {
+              text: bridgeBusy
+                ? isZh
+                  ? "处理中…"
+                  : "Working…"
+                : bridgeInfo?.skill?.installed
+                  ? isZh
+                    ? "更新技能"
+                    : "Update Skill"
+                  : isZh
+                    ? "一键安装技能"
+                    : "Install Skill",
+            }),
+          ]),
+          bridgeInfo?.skill?.installed
+            ? el("button", {
+                type: "button",
+                class: "cx-a2a-btn cx-a2a-btn-ghost cx-a2a-btn-xs",
+                disabled: bridgeBusy,
+                onClick: () => void handleUninstallAgentSkill(),
+              }, [el("span", { text: isZh ? "卸载" : "Remove" })])
+            : null,
+        ]),
       ]),
       renderRelayDeployGuide(isZh),
     ]);
@@ -1293,9 +1441,13 @@ export function renderMainPanel(container, signal, shared) {
             ? isZh
               ? "CH 助理自动回信"
               : "CH Handoff Reply"
-            : isZh
-              ? "我方发信"
-              : "Outbound"
+            : m.source === "assistant_ctl"
+              ? isZh
+                ? "AI 对话代发"
+                : "Agent Sent"
+              : isZh
+                ? "我方发信"
+                : "Outbound"
         : `${isZh ? "来自" : "From"} ${env.from || m.contact_key}`;
 
       const chips = [
@@ -2213,6 +2365,9 @@ export function renderMainPanel(container, signal, shared) {
       peersLoading,
       enginesCount: engines.length,
       enginesLoading,
+      bridgePort: bridgeInfo?.port || 0,
+      bridgeSkill: bridgeInfo?.skill?.installed ? bridgeInfo.skill.paths?.length || 1 : 0,
+      bridgeBusy,
       syncing,
       testingConn,
       sending,
@@ -2281,7 +2436,10 @@ export function renderMainPanel(container, signal, shared) {
           onClick: () => {
             setupExpanded = !setupExpanded;
             setupDraft.loaded = false;
-            if (setupExpanded) void loadEngines();
+            if (setupExpanded) {
+              void loadEngines();
+              void loadBridgeInfo();
+            }
             render(true);
           },
         }, [createIcon("settings", 13), el("span", { text: isZh ? "中继与引擎" : "Relay & Engines" })]),
@@ -2400,6 +2558,7 @@ export function renderMainPanel(container, signal, shared) {
   render(true);
   void loadPeers();
   void loadEngines();
+  void loadBridgeInfo();
 
   const cleanup = () => {
     if (destroyed) return;

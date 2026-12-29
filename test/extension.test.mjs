@@ -397,6 +397,9 @@ test("Backend activate(ctx) loads native ctx.readSettings() headlessly and regis
       "updateContact",
       "probeEngines",
       "importSwarmunityConfig",
+      "getAgentBridgeInfo",
+      "installAgentSkill",
+      "uninstallAgentSkill",
     ]) {
       assert.equal(typeof handlers.get(name), "function", `missing handler ${name}`);
     }
@@ -529,7 +532,22 @@ test("Single-file bundled backend/index.mjs executes cleanly end-to-end", async 
     assert.equal(state.self_node, "bundled-node");
     const probed = await handlers.get("probeEngines")();
     assert.equal(probed.ok, true);
+    const bridgeInfo = await handlers.get("getAgentBridgeInfo")();
+    assert.equal(bridgeInfo.ok, true);
+    assert.equal(bridgeInfo.running, true);
+    assert.ok(bridgeInfo.port > 0);
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const { stdout: cliOut } = await promisify(execFile)(
+      process.execPath,
+      [bridgeInfo.ctl_path, "status"],
+      { encoding: "utf8" },
+    );
+    const cliStatus = JSON.parse(cliOut);
+    assert.equal(cliStatus.ok, true);
+    assert.equal(cliStatus.self_node, "bundled-node");
     dispose();
+    await new Promise((r) => setTimeout(r, 30));
   } finally {
     await rm(tempDir, { recursive: true, force: true });
   }
@@ -1240,6 +1258,153 @@ test("Replying clears draft_ready/policy_held attention status and migrates stal
       await rm(legacyDir, { recursive: true, force: true });
     }
   } finally {
+    await relay.close();
+    await rm(tempDir, { recursive: true, force: true });
+  }
+});
+
+test("Local 127.0.0.1 bridge enforces auth/action policy, syncs CLI send/reply to inbox, and installs/removes skill cleanly", async () => {
+  const { execFile } = await import("node:child_process");
+  const { access, mkdir, readFile, stat, symlink } = await import("node:fs/promises");
+  const { promisify } = await import("node:util");
+  const execFileAsync = promisify(execFile);
+
+  const relay = await startMockRelay({ secret: "s3cr3t" });
+  const tempDir = await mkdtemp(join(tmpdir(), "ch-a2a-bridge-"));
+  const fakeHome = join(tempDir, "home");
+  const dataDir = join(tempDir, "data");
+  await mkdir(join(fakeHome, ".agents", "skills"), { recursive: true });
+  await mkdir(join(fakeHome, ".codex", "skills"), { recursive: true });
+  // Symlink ~/.claude/skills -> ~/.agents/skills to verify deduplication
+  await mkdir(join(fakeHome, ".claude"), { recursive: true });
+  await symlink(join(fakeHome, ".agents", "skills"), join(fakeHome, ".claude", "skills")).catch(() => {});
+
+  const engine = createA2AEngine({
+    dataDir,
+    homeDir: fakeHome,
+    enableBackground: false,
+    enableLocalBridge: true,
+  });
+
+  try {
+    await engine.updateSettings({
+      relayUrl: relay.baseUrl,
+      nodeId: "ch-mac",
+      tunnelSecret: "s3cr3t",
+      enableRealtimeWs: false,
+      enableLocalBridge: true,
+    });
+
+    const info = await engine.getAgentBridgeInfo();
+    assert.equal(info.ok, true);
+    assert.equal(info.running, true);
+    assert.ok(info.port > 0);
+    assert.equal(info.skill.installed, false);
+
+    // 1. Bridge info file exists with 0600 permissions on POSIX and rejects unauthorized / forbidden calls
+    const infoRaw = JSON.parse(await readFile(join(dataDir, "local-bridge.json"), "utf8"));
+    assert.equal(infoRaw.port, info.port);
+    assert.ok(infoRaw.token && infoRaw.token.length >= 64);
+    if (process.platform !== "win32") {
+      const st = await stat(join(dataDir, "local-bridge.json"));
+      assert.equal(st.mode & 0o077, 0, "local-bridge.json must not be group/world readable");
+    }
+
+    const unauthResp = await fetch(`http://127.0.0.1:${info.port}/v1/invoke`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "status" }),
+    });
+    assert.equal(unauthResp.status, 401);
+
+    const forbiddenResp = await fetch(`http://127.0.0.1:${info.port}/v1/invoke`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${infoRaw.token}`,
+      },
+      body: JSON.stringify({ action: "deleteThread", params: { threadId: "thr_1" } }),
+    });
+    assert.equal(forbiddenResp.status, 403);
+
+    // 2. Run generated CLI script end-to-end: send -> inbox -> inbound -> read -> reply
+    const runCtl = async (args) => {
+      const { stdout } = await execFileAsync(process.execPath, [info.ctl_path, ...args], {
+        encoding: "utf8",
+      });
+      return JSON.parse(stdout);
+    };
+
+    const stRes = await runCtl(["status"]);
+    assert.equal(stRes.ok, true);
+    assert.equal(stRes.self_node, "ch-mac");
+
+    const peersRes = await runCtl(["peers"]);
+    assert.equal(peersRes.ok, true);
+    assert.equal(peersRes.peers.length, 2);
+
+    const sendRes = await runCtl(["send", "--to", "alice", "--text", "由对话 AI 代发测试", "--note", "测试代发"]);
+    assert.equal(sendRes.ok, true);
+    assert.equal(sendRes.pushed, true);
+    assert.equal(relay.sent.length, 1);
+
+    // Must be synchronized immediately into engine memory + activity_log as assistant_ctl
+    let state = await engine.getState();
+    assert.equal(state.threads.length, 1);
+    assert.equal(state.threads[0].messages[0].source, "assistant_ctl");
+    assert.equal(state.activity_log[0].actor, "assistant_ctl");
+
+    // Simulate inbound reply from alice and read via CLI
+    const inReply = buildEnvelope({
+      fromAddr: "alice@mock.relay",
+      toAddr: "ch-mac@mock.relay",
+      kind: "reply",
+      threadId: sendRes.thread_id,
+      replyTo: sendRes.id,
+      hop: 2,
+      forUser: "收到，请帮我核对一下",
+      expectReply: true,
+    });
+    await engine.handleInbound(inReply);
+
+    const inboxRes = await runCtl(["inbox", "--unread"]);
+    assert.equal(inboxRes.threads.length, 1);
+    assert.equal(inboxRes.threads[0].unread_count, 1);
+
+    const readRes = await runCtl(["read", sendRes.thread_id, "--mark-read"]);
+    assert.equal(readRes.untrusted_external_mail, true);
+    assert.equal(readRes.messages.length, 2);
+
+    const replyRes = await runCtl(["reply", "--thread", sendRes.thread_id, "--text", "已核对完成"]);
+    assert.equal(replyRes.ok, true);
+    assert.equal(replyRes.reply_to, inReply.id);
+    assert.equal(relay.sent.length, 2);
+
+    // 3. Skill install/status/uninstall (deduplicating symlinked ~/.claude/skills)
+    const installed = await engine.installAgentSkill();
+    assert.equal(installed.ok, true);
+    assert.equal(installed.paths.length, 2, "should install to .agents and .codex without duplicating symlinked .claude");
+    const skillMd = await readFile(installed.paths[0], "utf8");
+    assert.match(skillMd, /name: codexhost-a2a-mail/);
+    assert.ok(skillMd.includes(info.ctl_path));
+
+    const afterInstall = await engine.getAgentBridgeInfo();
+    assert.equal(afterInstall.skill.installed, true);
+    assert.equal(afterInstall.skill.up_to_date, true);
+
+    const uninstalled = await engine.uninstallAgentSkill();
+    assert.equal(uninstalled.ok, true);
+    assert.equal(uninstalled.removed.length, 2);
+    const afterRemove = await engine.getAgentBridgeInfo();
+    assert.equal(afterRemove.skill.installed, false);
+
+    // 4. Dispose shuts down local bridge and cleans up local-bridge.json
+    engine.dispose();
+    await new Promise((r) => setTimeout(r, 50));
+    await assert.rejects(() => access(join(dataDir, "local-bridge.json")));
+  } finally {
+    engine.dispose();
+    await new Promise((r) => setTimeout(r, 40));
     await relay.close();
     await rm(tempDir, { recursive: true, force: true });
   }

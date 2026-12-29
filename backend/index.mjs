@@ -64,6 +64,9 @@ export async function activate(ctx) {
   );
   ctx.handle("probeEngines", async () => engine.probeEngines());
   ctx.handle("importSwarmunityConfig", async () => engine.importSwarmunityConfig());
+  ctx.handle("getAgentBridgeInfo", async () => engine.getAgentBridgeInfo());
+  ctx.handle("installAgentSkill", async () => engine.installAgentSkill());
+  ctx.handle("uninstallAgentSkill", async () => engine.uninstallAgentSkill());
 
   return () => engine.dispose();
 }

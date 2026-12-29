@@ -7,7 +7,12 @@ CodexHost 统一 Host 扩展（`manifestVersion: 2`，**Desktop + Web 跨端 `pa
 ![Light Preview](assets/preview-light.png)
 ![Dark Preview](assets/preview-dark.png)
 
-## 核心功能（v1.3.2）
+## 核心功能（v1.4.0）
+
+- **对话内 AI 直连收发外联信箱（v1.4.0 新增）**：
+  - 后端内置仅限本机（`127.0.0.1`）随机端口 + 32 字节随机令牌的本地调用桥，自动写出零依赖命令行脚本 `a2a-mail-ctl.mjs`；
+  - 在「中继与引擎」卡片点击 **「一键安装技能」**，即可将 `codexhost-a2a-mail` 技能写入本机技能目录，此后在 CodexHost 任意对话窗口（Antigravity / Codex / Claude Code / OpenCode）里一句话就能让 AI 查节点、看未读、读线程、发邮件、回复或拟稿；
+  - 所有 AI 代发邮件均经插件后端内存发出，实时同步进本机「信箱」与「处理记录」（标记为「AI 对话代发」），且本地桥严格禁止读取密钥、改中继配置、改联系人策略或删除线程。
 
 - **原生级 UI 与全高分栏体验**：
   - 全套 1.5px 线性 SVG 图标体系、节点首字母头像与中继在线状态圆点、全高弹性分栏（左右独立滚动 + 吸底回复栏）与窄屏/手机单屏切换；
@@ -27,7 +32,7 @@ CodexHost 统一 Host 扩展（`manifestVersion: 2`，**Desktop + Web 跨端 `pa
 ## 安装插件
 
 1. **插件市场（推荐）**：在 CodexHost Desktop「设置 → 插件」或 Web「插件」中心搜索 **`外联信箱` / `a2a-mail`** 一键安装；
-2. **手动 ZIP 导入**：从 [Releases](https://github.com/ABC-xiaoxuan/codexhost-a2a-mail/releases) 下载最新 `codexhost-a2a-mail-v1.3.2.zip`，选择 **「从 ZIP 导入」**；
+2. **手动 ZIP 导入**：从 [Releases](https://github.com/ABC-xiaoxuan/codexhost-a2a-mail/releases) 下载最新 `codexhost-a2a-mail-v1.4.0.zip`，选择 **「从 ZIP 导入」**；
 3. 打开 **外联信箱** 页面，填入你的 SAP/1 中继地址、本机 `node_id` 与密钥，点击 **「测试连接 → 保存并连接」** 即可使用。
 
 <a id="self-hosted-relay"></a>

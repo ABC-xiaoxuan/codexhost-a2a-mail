@@ -15,6 +15,7 @@ import {
 } from "./sap.mjs";
 import { RelayHttpClient, RelayWsClient } from "./relay-client.mjs";
 import { buildSearchPath, findCliBinary, probeIsolatedEngines, runIsolatedReplyLlm } from "./llm-runner.mjs";
+import { createLocalBridge } from "./local-bridge.mjs";
 
 export const VALID_CONTACT_MODES = new Set(["manual", "auto_readonly", "blocked"]);
 export const LOCAL_HARD_MAX_HOPS = 6;
@@ -35,6 +36,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   nodeId: "",
   tunnelSecret: "",
   enableRealtimeWs: true,
+  enableLocalBridge: true,
   syncIntervalSec: "20",
   assistantName: "CodexHost 助理",
   autoReplyProvider: "auto",
@@ -55,6 +57,7 @@ export function normalizeSettings(raw) {
     nodeId: String(src.nodeId || "").trim(),
     tunnelSecret: String(src.tunnelSecret || "").trim(),
     enableRealtimeWs: src.enableRealtimeWs === undefined ? true : Boolean(src.enableRealtimeWs),
+    enableLocalBridge: src.enableLocalBridge === undefined ? true : Boolean(src.enableLocalBridge),
     syncIntervalSec,
     assistantName: String(src.assistantName || DEFAULT_SETTINGS.assistantName).trim().slice(0, 48) || "CodexHost 助理",
     autoReplyProvider: String(src.autoReplyProvider || DEFAULT_SETTINGS.autoReplyProvider).trim() || "auto",
@@ -271,6 +274,7 @@ function runCodexhostCli(cliBinary, args, stdinText = null, timeoutMs = 20_000) 
 
 export function createA2AEngine({
   dataDir = "",
+  homeDir = homedir(),
   readHostSettings = null,
   writeHostSettings = null,
   fetchFn = globalThis.fetch,
@@ -280,6 +284,7 @@ export function createA2AEngine({
   threadReader = null,
   handoffPollMs = 3_500,
   enableBackground = true,
+  enableLocalBridge = enableBackground,
   nowFn = () => Date.now(),
 } = {}) {
   const storePath = dataDir ? join(dataDir, "a2a-mail.json") : "";
@@ -314,6 +319,17 @@ export function createA2AEngine({
         return envelope?.id || "";
       }
     },
+  });
+
+  const localBridge = createLocalBridge({
+    dataDir,
+    homeDir,
+    getState: () => getState(),
+    listPeers: () => listPeers(),
+    syncNow: () => syncNow(),
+    sendMessage: (opts) => sendMessage(opts),
+    draftReply: (mid) => draftReply(mid),
+    markThreadRead: (tid) => markThreadRead(tid),
   });
 
   function isConfigured() {
@@ -473,6 +489,9 @@ export function createA2AEngine({
       }
     }
     applyRuntimeConnections();
+    if (enableLocalBridge && dataDir && !disposed) {
+      await localBridge.configure(settings.enableLocalBridge).catch(() => {});
+    }
   }
 
   function ensureReady() {
@@ -542,6 +561,9 @@ export function createA2AEngine({
     const nextKey = `${settings.relayUrl}|${settings.nodeId}|${settings.tunnelSecret}`;
     await persistSettings(persistToHost);
     applyRuntimeConnections();
+    if (enableLocalBridge && dataDir && !disposed) {
+      await localBridge.configure(settings.enableLocalBridge).catch(() => {});
+    }
     if (nextKey !== prevKey && isConfigured() && enableBackground) {
       void syncNow();
     }
@@ -1836,6 +1858,31 @@ export function createA2AEngine({
     };
   }
 
+  async function getAgentBridgeInfo() {
+    await ensureReady();
+    return {
+      ok: true,
+      ...(await localBridge.getPublicInfo()),
+    };
+  }
+
+  async function installAgentSkill() {
+    await ensureReady();
+    if (enableLocalBridge && settings.enableLocalBridge && dataDir) {
+      await localBridge.configure(true).catch(() => {});
+    }
+    const res = await localBridge.installSkill();
+    const info = await localBridge.getPublicInfo();
+    return { ...res, bridge: info };
+  }
+
+  async function uninstallAgentSkill() {
+    await ensureReady();
+    const res = await localBridge.uninstallSkill();
+    const info = await localBridge.getPublicInfo();
+    return { ...res, bridge: info };
+  }
+
   function dispose() {
     disposed = true;
     clearSyncTimer();
@@ -1843,6 +1890,7 @@ export function createA2AEngine({
       stopHandoffWatcher(msgId);
     }
     wsClient.dispose();
+    void localBridge.dispose();
   }
 
   if (enableBackground) {
@@ -1878,6 +1926,9 @@ export function createA2AEngine({
     updateContact,
     probeEngines,
     importSwarmunityConfig,
+    getAgentBridgeInfo,
+    installAgentSkill,
+    uninstallAgentSkill,
     dispose,
   };
 }

@@ -32,6 +32,7 @@ const BACKEND_PARTS = [
   "backend/sap.mjs",
   "backend/relay-client.mjs",
   "backend/llm-runner.mjs",
+  "backend/local-bridge.mjs",
   "backend/engine.mjs",
   "backend/index.mjs",
 ];

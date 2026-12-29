@@ -1,6 +1,6 @@
 {
   "name": "codexhost-a2a-mail",
-  "version": "1.3.2",
+  "version": "1.4.0",
   "private": true,
   "type": "module",
   "description": "CodexHost unified Host extension (Desktop + Web) implementing the SAP/1 Assistant-to-Assistant (A2A) Mail model with dedicated relay support, per-contact allow-rule auto-reply, and 1-click CodexHost agent handoff.",
